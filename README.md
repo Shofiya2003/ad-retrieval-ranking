@@ -83,11 +83,10 @@ ranking in parallel. On a cache miss, though, throughput is capped by the model'
 retrieval replicas, which is why batching and replica routing live in Go.
 
 **Built:** data generation, validation + cleaning, embedding, atomic publishing, the Python gRPC
-retrieval service (HNSW + exact search), and the Go HTTP API (`POST /v1/rank`) with its config,
-currently answering from a stand-in ranker.
-**In progress:** the batched `RetrieveBatch` contract, the Go gRPC client, the batcher and
-replica router, tuning HNSW against measured recall, Redis, the ranking model, and
-zero-downtime hot reload.
+retrieval service (HNSW + exact search, single and batched queries), and the Go HTTP API
+(`POST /v1/rank`) with its config, currently answering from a stand-in ranker.
+**In progress:** the Go gRPC client, the batcher and replica router, tuning HNSW against
+measured recall, Redis, the ranking model, and zero-downtime hot reload.
 
 ## Tech stack
 
@@ -190,18 +189,40 @@ than a claim.
 touches a vector at request time, so the Go serving layer only ever sends text and receives
 `(ad_id, score)` pairs.
 
-**The contract** is one file, `proto/adretrieval/v1/retrieval.proto`, with two calls:
+**The contract** is one file, `proto/adretrieval/v1/retrieval.proto`, with three calls:
 
 - `Retrieve(query, k, exact)` returns hits (best first), plus the `bundle_version` they came
   from and how long embedding and search took. `exact = true` runs brute-force search instead of
   HNSW. That's used for evaluation, and for spot-checking recall on live traffic.
-- `GetInfo()` returns the bundle version, the model name, revision and dimension, and the HNSW
-  settings. A client compares these with its own manifest and refuses to send traffic on any
-  mismatch.
+- `RetrieveBatch(queries, exact)` does the same for many queries at once, and is what the Go
+  batcher calls. Each query carries its own `request_id` and `k`. The whole batch is embedded in
+  one call and searched in one call, then each query's hits are trimmed to its own `k`.
+  `results[i]` always answers `queries[i]`, and each result echoes its `request_id` so the caller
+  can check the alignment.
+- `GetInfo()` returns the bundle version, the model name, revision and dimension, the HNSW
+  settings, and the largest batch the server accepts. A client checks these before sending
+  traffic and refuses on any mismatch.
 
-Bad requests come back as gRPC status codes, not error fields: `INVALID_ARGUMENT` for an empty
-query, one over the model's token limit (rejected, never silently truncated), or `k` outside
-1..1000. The standard `grpc.health.v1` service is served alongside.
+`Retrieve` reports bad requests as gRPC status codes: `INVALID_ARGUMENT` for an empty query, one
+over the model's token limit (rejected, never silently truncated), or `k` outside 1..1000. In a
+batch, a status code would fail every query in it, so each bad query instead gets its own
+`QueryError` (`EMPTY_QUERY`, `TOO_MANY_TOKENS`, `INVALID_K`) and the rest of the batch is still
+answered. Only a malformed batch (empty, or over `--max-batch-size`, default 64) fails the whole
+call. Both calls share one code path, so a single `Retrieve` is just a batch of one. The standard
+`grpc.health.v1` service is served alongside.
+
+**Batching, end to end over gRPC** (real model, CPU, 32 different queries, k = 10):
+
+```
+32 x Retrieve        158.0 ms    4.94 ms per query
+1 x RetrieveBatch     25.6 ms    0.80 ms per query   (embed 15.4 ms, search 9.2 ms)
+```
+
+About 6x cheaper per query. With embedding batched, HNSW search becomes a visible share: hnswlib
+searches a batch's queries one after another on one thread, so search threads are a tuning knob
+for later. Batching doesn't change the answers: a short query embedded inside a padded batch gets
+the same vector as on its own (to within 1e-5), and the tests check that a batched query returns
+the same ads it would alone.
 
 **Startup is ordered so a client that can connect can be served:**
 

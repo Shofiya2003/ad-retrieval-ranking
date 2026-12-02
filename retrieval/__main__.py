@@ -27,7 +27,12 @@ import torch
 from ingestion.embedder import load_embedder
 from retrieval import bundle as bundle_mod
 from retrieval.index import ExactIndex, HNSWConfig, HNSWIndex
-from retrieval.service import ModelMismatchError, RetrievalServicer, create_server
+from retrieval.service import (
+    DEFAULT_MAX_BATCH_SIZE,
+    ModelMismatchError,
+    RetrievalServicer,
+    create_server,
+)
 
 EXIT_OK = 0
 EXIT_VERIFY_FAILED = 1
@@ -49,6 +54,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=1,
         help="intra-op threads per request; parallelism comes from --threads",
+    )
+    parser.add_argument(
+        "--max-batch-size",
+        type=int,
+        default=DEFAULT_MAX_BATCH_SIZE,
+        help="largest RetrieveBatch accepted; reported in GetInfo",
     )
     parser.add_argument("--m", type=int, default=defaults.m)
     parser.add_argument("--ef-construction", type=int, default=defaults.ef_construction)
@@ -82,16 +93,18 @@ def main(argv: list[str] | None = None) -> int:
         exact = ExactIndex(bundle.vectors)
         built = time.perf_counter()
 
-        servicer = RetrievalServicer(embedder, bundle, hnsw, exact)
-    except (bundle_mod.BundleError, ModelMismatchError) as err:
+        servicer = RetrievalServicer(embedder, bundle, hnsw, exact, args.max_batch_size)
+    except (bundle_mod.BundleError, ModelMismatchError, ValueError) as err:
         print(f"refusing to serve: {err}", file=sys.stderr)
         return EXIT_VERIFY_FAILED
 
     # The first encode allocates and initialises; that cost shouldn't land on
-    # a real query.
+    # a real query. A full-size batch too, so the largest shapes are warm.
     warm = embedder.encode(["warm up"], batch_size=1)
     hnsw.search(warm, 10)
     exact.search(warm, 10)
+    warm_batch = embedder.encode(["warm up"] * args.max_batch_size, batch_size=args.max_batch_size)
+    hnsw.search(warm_batch, 10)
 
     try:
         server, health_servicer, port = create_server(
@@ -108,7 +121,10 @@ def main(argv: list[str] | None = None) -> int:
         f"index     hnsw M={config.m} efC={config.ef_construction} ef={config.ef_search}"
         f"   built in {built - model_loaded:.2f}s"
     )
-    print(f"serving   {args.host}:{port}   {args.threads} threads", flush=True)
+    print(
+        f"serving   {args.host}:{port}   {args.threads} threads   max batch {args.max_batch_size}",
+        flush=True,
+    )
 
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

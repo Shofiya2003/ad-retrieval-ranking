@@ -121,6 +121,7 @@ def test_get_info_describes_what_is_served(stub, loaded):
     assert (info.index_kind, info.hnsw_m, info.hnsw_ef_construction, info.hnsw_ef_search_default) == (
         "hnsw", 4, 20, 16,
     )
+    assert info.max_batch_size == 64
 
 
 def test_health_flips_to_not_serving_on_shutdown(server):
@@ -170,3 +171,148 @@ def test_a_second_server_cannot_share_the_port(loaded, fake_embedder):
             create_server(servicer, f"127.0.0.1:{port}", threads=1)
     finally:
         first.stop(grace=None)
+
+
+# --- RetrieveBatch ---------------------------------------------------------
+
+
+def batch(*queries, exact=False):
+    """queries: (request_id, query, k) tuples."""
+    return pb.RetrieveBatchRequest(
+        queries=[pb.BatchQuery(request_id=r, query=q, k=k) for r, q, k in queries], exact=exact
+    )
+
+
+def test_batch_results_line_up_with_queries(stub, loaded):
+    rows = [7, 0, 11, 3, 5]
+    response = stub.RetrieveBatch(batch(*[(f"req-{r}", ad_text(r), 3) for r in rows]))
+
+    assert len(response.results) == len(rows)
+    for row, result in zip(rows, response.results):
+        assert result.request_id == f"req-{row}"
+        assert not result.HasField("error")
+        assert result.hits[0].ad_id == f"ad_{row:05d}"
+    assert response.bundle_version == loaded.version
+
+
+def test_each_query_gets_its_own_k(stub):
+    response = stub.RetrieveBatch(batch(("a", "running shoes", 1), ("b", "running shoes", 7), ("c", "shoes", 3)))
+    assert [len(r.hits) for r in response.results] == [1, 7, 3]
+
+
+@pytest.mark.parametrize("exact", [False, True], ids=["hnsw", "exact"])
+def test_a_batched_query_gets_what_it_would_get_alone(stub, exact):
+    # k stays at or below ef_search (16), where HNSW results are identical
+    # whatever else shares the batch.
+    queries = [("a", ad_text(1), 2), ("b", "running shoes", 12), ("c", ad_text(9), 5)]
+    batched = stub.RetrieveBatch(batch(*queries, exact=exact))
+    for (_, query, k), result in zip(queries, batched.results):
+        alone = stub.Retrieve(pb.RetrieveRequest(query=query, k=k, exact=exact))
+        assert [h.ad_id for h in result.hits] == [h.ad_id for h in alone.hits]
+        # Scores to float tolerance: a batch goes through a matrix-matrix
+        # product and a single query through matrix-vector, and BLAS rounds
+        # the two differently in the last bit.
+        assert [h.score for h in result.hits] == pytest.approx([h.score for h in alone.hits], abs=1e-6)
+
+
+def test_bad_queries_fail_alone_and_the_rest_are_served(stub):
+    response = stub.RetrieveBatch(
+        batch(
+            ("ok-1", ad_text(4), 3),
+            ("empty", "  <b></b> ", 3),
+            ("long", "word " * 20, 3),
+            ("k0", "shoes", 0),
+            ("kbig", "shoes", MAX_K + 1),
+            ("ok-2", ad_text(8), 3),
+        )
+    )
+    by_id = {r.request_id: r for r in response.results}
+    assert by_id["ok-1"].hits[0].ad_id == "ad_00004"
+    assert by_id["ok-2"].hits[0].ad_id == "ad_00008"
+    expected = {
+        "empty": pb.QueryError.EMPTY_QUERY,
+        "long": pb.QueryError.TOO_MANY_TOKENS,
+        "k0": pb.QueryError.INVALID_K,
+        "kbig": pb.QueryError.INVALID_K,
+    }
+    for request_id, code in expected.items():
+        result = by_id[request_id]
+        assert result.HasField("error"), request_id
+        assert result.error.code == code, request_id
+        assert result.error.message
+        assert len(result.hits) == 0
+
+
+def test_the_whole_batch_is_embedded_in_one_call(loaded):
+    # A fresh embedder: the fixture one already embedded the bundle.
+    fake_embedder = FakeEmbedder()
+    servicer = RetrievalServicer(
+        fake_embedder, loaded, HNSWIndex(loaded.vectors, CONFIG), ExactIndex(loaded.vectors)
+    )
+    request = batch(("a", "shoes", 3), ("bad", "", 3), ("b", "running", 3), ("c", "miles", 3))
+    servicer.RetrieveBatch(request, context=None)
+    # The empty query is dropped before embedding; the other three go together.
+    assert fake_embedder.encode_calls == [3]
+
+
+def test_a_batch_with_no_valid_queries_embeds_nothing(loaded):
+    fake_embedder = FakeEmbedder()
+    servicer = RetrievalServicer(
+        fake_embedder, loaded, HNSWIndex(loaded.vectors, CONFIG), ExactIndex(loaded.vectors)
+    )
+    response = servicer.RetrieveBatch(batch(("a", "", 3), ("b", "shoes", 0)), context=None)
+    assert fake_embedder.encode_calls == []
+    assert all(r.HasField("error") for r in response.results)
+
+
+def test_request_ids_are_echoed_not_interpreted(stub):
+    response = stub.RetrieveBatch(batch(("same", "shoes", 1), ("same", "running", 1), ("", "miles", 1)))
+    assert [r.request_id for r in response.results] == ["same", "same", ""]
+
+
+@pytest.mark.parametrize("size", [0, 65], ids=["empty", "over-max"])
+def test_malformed_batches_fail_the_whole_call(stub, size):
+    request = batch(*[(str(i), "shoes", 1) for i in range(size)])
+    with pytest.raises(grpc.RpcError) as err:
+        stub.RetrieveBatch(request)
+    assert err.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+
+
+def test_max_batch_size_is_enforced_and_reported(loaded, fake_embedder):
+    servicer = RetrievalServicer(
+        fake_embedder, loaded, HNSWIndex(loaded.vectors, CONFIG), ExactIndex(loaded.vectors),
+        max_batch_size=2,
+    )
+    srv, _, port = create_server(servicer, "127.0.0.1:0", threads=2)
+    srv.start()
+    try:
+        with grpc.insecure_channel(f"127.0.0.1:{port}") as channel:
+            stub = retrieval_pb2_grpc.RetrievalServiceStub(channel)
+            assert stub.GetInfo(pb.GetInfoRequest()).max_batch_size == 2
+            assert len(stub.RetrieveBatch(batch(("a", "shoes", 1), ("b", "shoes", 1))).results) == 2
+            with pytest.raises(grpc.RpcError) as err:
+                stub.RetrieveBatch(batch(*[(str(i), "shoes", 1) for i in range(3)]))
+            assert err.value.code() == grpc.StatusCode.INVALID_ARGUMENT
+    finally:
+        srv.stop(grace=None)
+
+
+def test_max_batch_size_must_be_positive(loaded, fake_embedder):
+    with pytest.raises(ValueError):
+        RetrievalServicer(
+            fake_embedder, loaded, HNSWIndex(loaded.vectors, CONFIG), ExactIndex(loaded.vectors),
+            max_batch_size=0,
+        )
+
+
+def test_concurrent_batches_each_get_their_own_answers(stub):
+    def call(start):
+        rows = [(start + j) % 12 for j in range(8)]
+        response = stub.RetrieveBatch(batch(*[(f"{start}-{r}", ad_text(r), 2) for r in rows]))
+        return [(res.request_id, res.hits[0].ad_id) for res in response.results], rows
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for answers, rows in pool.map(call, range(40)):
+            for (request_id, top), row in zip(answers, rows):
+                assert request_id.endswith(f"-{row}")
+                assert top == f"ad_{row:05d}"

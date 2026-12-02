@@ -16,6 +16,18 @@ service RetrievalService {
   // DEADLINE_EXCEEDED when the caller's deadline passes.
   rpc Retrieve(RetrieveRequest) returns (RetrieveResponse);
 
+  // Retrieve for many queries in one call: the whole batch is embedded
+  // together and searched with one HNSW call, which costs far less per query
+  // than one Retrieve each. The serving layer groups concurrent user requests
+  // into these batches.
+  //
+  // results[i] always answers queries[i], and there are exactly as many
+  // results as queries. A query that can't be served (empty, too many
+  // tokens, bad k) fails on its own through QueryResult.error; the rest of
+  // the batch is still answered. Only a malformed batch (empty, or larger
+  // than max_batch_size) fails the whole call, with INVALID_ARGUMENT.
+  rpc RetrieveBatch(RetrieveBatchRequest) returns (RetrieveBatchResponse);
+
   // What this server is serving. Clients compare it with their own bundle
   // manifest before sending traffic, and refuse on any mismatch.
   rpc GetInfo(GetInfoRequest) returns (GetInfoResponse);
@@ -47,6 +59,54 @@ message RetrieveResponse {
   uint32 search_us = 4;
 }
 
+message RetrieveBatchRequest {
+  // 1..max_batch_size (see GetInfo).
+  repeated BatchQuery queries = 1;
+  // Brute-force search for the whole batch instead of HNSW.
+  bool exact = 2;
+}
+
+message BatchQuery {
+  // The caller's id for this query, echoed back in its result so the caller
+  // can check that results line up with what it sent. Not interpreted here.
+  string request_id = 1;
+  string query = 2;
+  // 1..1000. Queries in one batch may ask for different k.
+  uint32 k = 3;
+}
+
+message RetrieveBatchResponse {
+  // Same length and order as RetrieveBatchRequest.queries.
+  repeated QueryResult results = 1;
+  // One bundle for the whole batch: every result came from it.
+  string bundle_version = 2;
+  // Time for the whole batch, not per query.
+  uint32 embed_us = 3;
+  uint32 search_us = 4;
+}
+
+message QueryResult {
+  string request_id = 1;
+  // Best first; empty when error is set.
+  repeated Hit hits = 2;
+  // Set only when this query could not be served.
+  QueryError error = 3;
+}
+
+message QueryError {
+  enum Code {
+    CODE_UNSPECIFIED = 0;
+    // Nothing left after cleaning (empty, whitespace, only markup).
+    EMPTY_QUERY = 1;
+    // Longer than the model's token limit. Rejected, never truncated.
+    TOO_MANY_TOKENS = 2;
+    // k outside 1..1000.
+    INVALID_K = 3;
+  }
+  Code code = 1;
+  string message = 2;
+}
+
 message GetInfoRequest {}
 
 message GetInfoResponse {
@@ -60,4 +120,7 @@ message GetInfoResponse {
   uint32 hnsw_m = 7;
   uint32 hnsw_ef_construction = 8;
   uint32 hnsw_ef_search_default = 9;
+  // Largest RetrieveBatch this server accepts. A client whose own batch
+  // limit is higher should refuse to start rather than fail every big batch.
+  uint32 max_batch_size = 10;
 }
