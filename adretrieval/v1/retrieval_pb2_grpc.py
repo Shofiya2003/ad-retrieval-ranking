@@ -39,6 +39,11 @@ class RetrievalServiceStub:
                 request_serializer=adretrieval_dot_v1_dot_retrieval__pb2.RetrieveRequest.SerializeToString,
                 response_deserializer=adretrieval_dot_v1_dot_retrieval__pb2.RetrieveResponse.FromString,
                 _registered_method=True)
+        self.RetrieveBatch = channel.unary_unary(
+                '/adretrieval.v1.RetrievalService/RetrieveBatch',
+                request_serializer=adretrieval_dot_v1_dot_retrieval__pb2.RetrieveBatchRequest.SerializeToString,
+                response_deserializer=adretrieval_dot_v1_dot_retrieval__pb2.RetrieveBatchResponse.FromString,
+                _registered_method=True)
         self.GetInfo = channel.unary_unary(
                 '/adretrieval.v1.RetrievalService/GetInfo',
                 request_serializer=adretrieval_dot_v1_dot_retrieval__pb2.GetInfoRequest.SerializeToString,
@@ -53,6 +58,22 @@ class RetrievalServiceServicer:
         """Embed the query with the bundle's model and return the nearest ads.
         Errors are gRPC status codes: INVALID_ARGUMENT for a bad request,
         DEADLINE_EXCEEDED when the caller's deadline passes.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def RetrieveBatch(self, request, context):
+        """Retrieve for many queries in one call: the whole batch is embedded
+        together and searched with one HNSW call, which costs far less per query
+        than one Retrieve each. The serving layer groups concurrent user requests
+        into these batches.
+
+        results[i] always answers queries[i], and there are exactly as many
+        results as queries. A query that can't be served (empty, too many
+        tokens, bad k) fails on its own through QueryResult.error; the rest of
+        the batch is still answered. Only a malformed batch (empty, or larger
+        than max_batch_size) fails the whole call, with INVALID_ARGUMENT.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -73,6 +94,11 @@ def add_RetrievalServiceServicer_to_server(servicer, server):
                     servicer.Retrieve,
                     request_deserializer=adretrieval_dot_v1_dot_retrieval__pb2.RetrieveRequest.FromString,
                     response_serializer=adretrieval_dot_v1_dot_retrieval__pb2.RetrieveResponse.SerializeToString,
+            ),
+            'RetrieveBatch': grpc.unary_unary_rpc_method_handler(
+                    servicer.RetrieveBatch,
+                    request_deserializer=adretrieval_dot_v1_dot_retrieval__pb2.RetrieveBatchRequest.FromString,
+                    response_serializer=adretrieval_dot_v1_dot_retrieval__pb2.RetrieveBatchResponse.SerializeToString,
             ),
             'GetInfo': grpc.unary_unary_rpc_method_handler(
                     servicer.GetInfo,
@@ -107,6 +133,33 @@ class RetrievalService:
             '/adretrieval.v1.RetrievalService/Retrieve',
             adretrieval_dot_v1_dot_retrieval__pb2.RetrieveRequest.SerializeToString,
             adretrieval_dot_v1_dot_retrieval__pb2.RetrieveResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def RetrieveBatch(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/adretrieval.v1.RetrievalService/RetrieveBatch',
+            adretrieval_dot_v1_dot_retrieval__pb2.RetrieveBatchRequest.SerializeToString,
+            adretrieval_dot_v1_dot_retrieval__pb2.RetrieveBatchResponse.FromString,
             options,
             channel_credentials,
             insecure,

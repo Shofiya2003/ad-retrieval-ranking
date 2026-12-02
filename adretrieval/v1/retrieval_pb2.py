@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1e\x61\x64retrieval/v1/retrieval.proto\x12\x0e\x61\x64retrieval.v1\":\n\x0fRetrieveRequest\x12\r\n\x05query\x18\x01 \x01(\t\x12\t\n\x01k\x18\x02 \x01(\r\x12\r\n\x05\x65xact\x18\x03 \x01(\x08\"0\n\x03Hit\x12\r\n\x05\x61\x64_id\x18\x01 \x01(\t\x12\x0b\n\x03row\x18\x02 \x01(\r\x12\r\n\x05score\x18\x03 \x01(\x02\"r\n\x10RetrieveResponse\x12!\n\x04hits\x18\x01 \x03(\x0b\x32\x13.adretrieval.v1.Hit\x12\x16\n\x0e\x62undle_version\x18\x02 \x01(\t\x12\x10\n\x08\x65mbed_us\x18\x03 \x01(\r\x12\x11\n\tsearch_us\x18\x04 \x01(\r\"\x10\n\x0eGetInfoRequest\"\xd6\x01\n\x0fGetInfoResponse\x12\x16\n\x0e\x62undle_version\x18\x01 \x01(\t\x12\x12\n\nmodel_name\x18\x02 \x01(\t\x12\x16\n\x0emodel_revision\x18\x03 \x01(\t\x12\x0b\n\x03\x64im\x18\x04 \x01(\r\x12\x10\n\x08\x61\x64_count\x18\x05 \x01(\r\x12\x12\n\nindex_kind\x18\x06 \x01(\t\x12\x0e\n\x06hnsw_m\x18\x07 \x01(\r\x12\x1c\n\x14hnsw_ef_construction\x18\x08 \x01(\r\x12\x1e\n\x16hnsw_ef_search_default\x18\t \x01(\r2\xad\x01\n\x10RetrievalService\x12M\n\x08Retrieve\x12\x1f.adretrieval.v1.RetrieveRequest\x1a .adretrieval.v1.RetrieveResponse\x12J\n\x07GetInfo\x12\x1e.adretrieval.v1.GetInfoRequest\x1a\x1f.adretrieval.v1.GetInfoResponseBTZRgithub.com/Shofiya2003/ad-retrieval-ranking/serving/gen/adretrieval/v1;retrievalv1b\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1e\x61\x64retrieval/v1/retrieval.proto\x12\x0e\x61\x64retrieval.v1\":\n\x0fRetrieveRequest\x12\r\n\x05query\x18\x01 \x01(\t\x12\t\n\x01k\x18\x02 \x01(\r\x12\r\n\x05\x65xact\x18\x03 \x01(\x08\"0\n\x03Hit\x12\r\n\x05\x61\x64_id\x18\x01 \x01(\t\x12\x0b\n\x03row\x18\x02 \x01(\r\x12\r\n\x05score\x18\x03 \x01(\x02\"r\n\x10RetrieveResponse\x12!\n\x04hits\x18\x01 \x03(\x0b\x32\x13.adretrieval.v1.Hit\x12\x16\n\x0e\x62undle_version\x18\x02 \x01(\t\x12\x10\n\x08\x65mbed_us\x18\x03 \x01(\r\x12\x11\n\tsearch_us\x18\x04 \x01(\r\"R\n\x14RetrieveBatchRequest\x12+\n\x07queries\x18\x01 \x03(\x0b\x32\x1a.adretrieval.v1.BatchQuery\x12\r\n\x05\x65xact\x18\x02 \x01(\x08\":\n\nBatchQuery\x12\x12\n\nrequest_id\x18\x01 \x01(\t\x12\r\n\x05query\x18\x02 \x01(\t\x12\t\n\x01k\x18\x03 \x01(\r\"\x82\x01\n\x15RetrieveBatchResponse\x12,\n\x07results\x18\x01 \x03(\x0b\x32\x1b.adretrieval.v1.QueryResult\x12\x16\n\x0e\x62undle_version\x18\x02 \x01(\t\x12\x10\n\x08\x65mbed_us\x18\x03 \x01(\r\x12\x11\n\tsearch_us\x18\x04 \x01(\r\"o\n\x0bQueryResult\x12\x12\n\nrequest_id\x18\x01 \x01(\t\x12!\n\x04hits\x18\x02 \x03(\x0b\x32\x13.adretrieval.v1.Hit\x12)\n\x05\x65rror\x18\x03 \x01(\x0b\x32\x1a.adretrieval.v1.QueryError\"\x9f\x01\n\nQueryError\x12-\n\x04\x63ode\x18\x01 \x01(\x0e\x32\x1f.adretrieval.v1.QueryError.Code\x12\x0f\n\x07message\x18\x02 \x01(\t\"Q\n\x04\x43ode\x12\x14\n\x10\x43ODE_UNSPECIFIED\x10\x00\x12\x0f\n\x0b\x45MPTY_QUERY\x10\x01\x12\x13\n\x0fTOO_MANY_TOKENS\x10\x02\x12\r\n\tINVALID_K\x10\x03\"\x10\n\x0eGetInfoRequest\"\xee\x01\n\x0fGetInfoResponse\x12\x16\n\x0e\x62undle_version\x18\x01 \x01(\t\x12\x12\n\nmodel_name\x18\x02 \x01(\t\x12\x16\n\x0emodel_revision\x18\x03 \x01(\t\x12\x0b\n\x03\x64im\x18\x04 \x01(\r\x12\x10\n\x08\x61\x64_count\x18\x05 \x01(\r\x12\x12\n\nindex_kind\x18\x06 \x01(\t\x12\x0e\n\x06hnsw_m\x18\x07 \x01(\r\x12\x1c\n\x14hnsw_ef_construction\x18\x08 \x01(\r\x12\x1e\n\x16hnsw_ef_search_default\x18\t \x01(\r\x12\x16\n\x0emax_batch_size\x18\n \x01(\r2\x8b\x02\n\x10RetrievalService\x12M\n\x08Retrieve\x12\x1f.adretrieval.v1.RetrieveRequest\x1a .adretrieval.v1.RetrieveResponse\x12\\\n\rRetrieveBatch\x12$.adretrieval.v1.RetrieveBatchRequest\x1a%.adretrieval.v1.RetrieveBatchResponse\x12J\n\x07GetInfo\x12\x1e.adretrieval.v1.GetInfoRequest\x1a\x1f.adretrieval.v1.GetInfoResponseBTZRgithub.com/Shofiya2003/ad-retrieval-ranking/serving/gen/adretrieval/v1;retrievalv1b\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -38,10 +38,22 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_HIT']._serialized_end=158
   _globals['_RETRIEVERESPONSE']._serialized_start=160
   _globals['_RETRIEVERESPONSE']._serialized_end=274
-  _globals['_GETINFOREQUEST']._serialized_start=276
-  _globals['_GETINFOREQUEST']._serialized_end=292
-  _globals['_GETINFORESPONSE']._serialized_start=295
-  _globals['_GETINFORESPONSE']._serialized_end=509
-  _globals['_RETRIEVALSERVICE']._serialized_start=512
-  _globals['_RETRIEVALSERVICE']._serialized_end=685
+  _globals['_RETRIEVEBATCHREQUEST']._serialized_start=276
+  _globals['_RETRIEVEBATCHREQUEST']._serialized_end=358
+  _globals['_BATCHQUERY']._serialized_start=360
+  _globals['_BATCHQUERY']._serialized_end=418
+  _globals['_RETRIEVEBATCHRESPONSE']._serialized_start=421
+  _globals['_RETRIEVEBATCHRESPONSE']._serialized_end=551
+  _globals['_QUERYRESULT']._serialized_start=553
+  _globals['_QUERYRESULT']._serialized_end=664
+  _globals['_QUERYERROR']._serialized_start=667
+  _globals['_QUERYERROR']._serialized_end=826
+  _globals['_QUERYERROR_CODE']._serialized_start=745
+  _globals['_QUERYERROR_CODE']._serialized_end=826
+  _globals['_GETINFOREQUEST']._serialized_start=828
+  _globals['_GETINFOREQUEST']._serialized_end=844
+  _globals['_GETINFORESPONSE']._serialized_start=847
+  _globals['_GETINFORESPONSE']._serialized_end=1085
+  _globals['_RETRIEVALSERVICE']._serialized_start=1088
+  _globals['_RETRIEVALSERVICE']._serialized_end=1355
 # @@protoc_insertion_point(module_scope)

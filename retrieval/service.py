@@ -3,12 +3,17 @@
 The servicer is built from already-loaded parts (embedder, bundle, indexes),
 so the fast tests can hand it the fake embedder and a tiny bundle and never
 import torch.
+
+Retrieve and RetrieveBatch share one path: validate every query, embed the
+survivors in one call, search them in one call, then trim each query's hits to
+its own k. A single Retrieve is a batch of one, so the two can't drift apart.
 """
 
 from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 import grpc
 from grpc_health.v1 import health, health_pb2, health_pb2_grpc
@@ -21,16 +26,34 @@ from retrieval.index import ExactIndex, HNSWIndex
 
 SERVICE_NAME = retrieval_pb2.DESCRIPTOR.services_by_name["RetrievalService"].full_name
 MAX_K = 1000
+DEFAULT_MAX_BATCH_SIZE = 64
+
+QueryError = retrieval_pb2.QueryError
 
 
 class ModelMismatchError(RuntimeError):
     """The query model is not the model that embedded the ads."""
 
 
+@dataclass(frozen=True)
+class _Outcome:
+    """One query's answer: hits on success, error otherwise."""
+
+    hits: list[retrieval_pb2.Hit]
+    error: QueryError | None = None
+
+
 class RetrievalServicer(retrieval_pb2_grpc.RetrievalServiceServicer):
     def __init__(
-        self, embedder: Embedder, bundle: Bundle, hnsw: HNSWIndex, exact: ExactIndex
+        self,
+        embedder: Embedder,
+        bundle: Bundle,
+        hnsw: HNSWIndex,
+        exact: ExactIndex,
+        max_batch_size: int = DEFAULT_MAX_BATCH_SIZE,
     ) -> None:
+        if max_batch_size < 1:
+            raise ValueError(f"max_batch_size must be at least 1, got {max_batch_size}")
         # Query vectors from a different model than the ad vectors give
         # plausible-looking scores that mean nothing, so this fails closed.
         expected = (bundle.model["name"], bundle.model["revision"], bundle.dim)
@@ -41,41 +64,100 @@ class RetrievalServicer(retrieval_pb2_grpc.RetrievalServiceServicer):
         self._bundle = bundle
         self._hnsw = hnsw
         self._exact = exact
+        self._max_batch_size = max_batch_size
 
     def Retrieve(self, request, context):
-        if not 1 <= request.k <= MAX_K:
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"k must be 1..{MAX_K}, got {request.k}")
+        outcomes, embed_s, search_s = self._run([(request.query, request.k)], request.exact)
+        outcome = outcomes[0]
+        if outcome.error is not None:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, outcome.error.message)
+        return retrieval_pb2.RetrieveResponse(
+            hits=outcome.hits,
+            bundle_version=self._bundle.version,
+            embed_us=_us(embed_s),
+            search_us=_us(search_s),
+        )
 
-        # Same normalisation the ads went through before they were embedded.
-        text, _ = clean_text(request.query)
-        if not text:
-            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "query is empty")
-        tokens = self._embedder.count_tokens([text])[0]
-        if tokens > self._embedder.max_tokens:
-            # Rejected rather than silently truncated, as in the ingestion token gate.
+    def RetrieveBatch(self, request, context):
+        size = len(request.queries)
+        if not 1 <= size <= self._max_batch_size:
             context.abort(
                 grpc.StatusCode.INVALID_ARGUMENT,
-                f"query is {tokens} tokens, the model's limit is {self._embedder.max_tokens}",
+                f"batch has {size} queries, want 1..{self._max_batch_size}",
             )
+        outcomes, embed_s, search_s = self._run(
+            [(q.query, q.k) for q in request.queries], request.exact
+        )
+        results = [
+            retrieval_pb2.QueryResult(request_id=q.request_id, hits=o.hits, error=o.error)
+            for q, o in zip(request.queries, outcomes)
+        ]
+        return retrieval_pb2.RetrieveBatchResponse(
+            results=results,
+            bundle_version=self._bundle.version,
+            embed_us=_us(embed_s),
+            search_us=_us(search_s),
+        )
 
+    def _run(
+        self, queries: list[tuple[str, int]], exact: bool
+    ) -> tuple[list[_Outcome], float, float]:
+        """Validate, embed and search a batch. Returns one outcome per query,
+        in order, plus the embedding and search time for the whole batch."""
+        outcomes: list[_Outcome | None] = [None] * len(queries)
+        texts: dict[int, str] = {}  # position in the batch -> cleaned text
+
+        for i, (query, k) in enumerate(queries):
+            if not 1 <= k <= MAX_K:
+                outcomes[i] = _failed(QueryError.INVALID_K, f"k must be 1..{MAX_K}, got {k}")
+                continue
+            # Same normalisation the ads went through before they were embedded.
+            text, _ = clean_text(query)
+            if not text:
+                outcomes[i] = _failed(QueryError.EMPTY_QUERY, "query is empty")
+                continue
+            texts[i] = text
+
+        # One tokenizer call for the whole batch.
+        positions = list(texts)
+        counts = self._embedder.count_tokens([texts[i] for i in positions])
+        limit = self._embedder.max_tokens
+        for i, tokens in zip(positions, counts):
+            if tokens > limit:
+                # Rejected rather than silently truncated, as in the ingestion token gate.
+                outcomes[i] = _failed(
+                    QueryError.TOO_MANY_TOKENS,
+                    f"query is {tokens} tokens, the model's limit is {limit}",
+                )
+                del texts[i]
+
+        if not texts:
+            return outcomes, 0.0, 0.0
+
+        positions = list(texts)
         started = time.perf_counter()
-        vector = self._embedder.encode([text], batch_size=1)
+        vectors = self._embedder.encode([texts[i] for i in positions], batch_size=len(positions))
         embedded = time.perf_counter()
-        index = self._exact if request.exact else self._hnsw
-        scores, rows = index.search(vector, request.k)
+        # One search at the largest k asked for; each query is trimmed to its
+        # own k below. For exact search that's identical to searching each
+        # query at its own k. For HNSW, hnswlib widens its beam to max(ef, k),
+        # so a query batched with a larger k can only find equal or better
+        # neighbours; it's identical whenever the largest k is at most ef.
+        index = self._exact if exact else self._hnsw
+        widest = max(queries[i][1] for i in positions)
+        scores, rows = index.search(vectors, widest)
         searched = time.perf_counter()
 
         ad_ids = self._bundle.ad_ids
-        hits = [
-            retrieval_pb2.Hit(ad_id=ad_ids[row], row=int(row), score=float(score))
-            for score, row in zip(scores[0], rows[0])
-        ]
-        return retrieval_pb2.RetrieveResponse(
-            hits=hits,
-            bundle_version=self._bundle.version,
-            embed_us=int((embedded - started) * 1e6),
-            search_us=int((searched - embedded) * 1e6),
-        )
+        for j, i in enumerate(positions):
+            k = queries[i][1]
+            outcomes[i] = _Outcome(
+                hits=[
+                    retrieval_pb2.Hit(ad_id=ad_ids[row], row=int(row), score=float(score))
+                    for score, row in zip(scores[j][:k], rows[j][:k])
+                ]
+            )
+        return outcomes, embedded - started, searched - embedded
 
     def GetInfo(self, request, context):
         config = self._hnsw.config
@@ -89,7 +171,16 @@ class RetrievalServicer(retrieval_pb2_grpc.RetrievalServiceServicer):
             hnsw_m=config.m,
             hnsw_ef_construction=config.ef_construction,
             hnsw_ef_search_default=config.ef_search,
+            max_batch_size=self._max_batch_size,
         )
+
+
+def _failed(code: int, message: str) -> _Outcome:
+    return _Outcome(hits=[], error=QueryError(code=code, message=message))
+
+
+def _us(seconds: float) -> int:
+    return int(seconds * 1e6)
 
 
 def create_server(

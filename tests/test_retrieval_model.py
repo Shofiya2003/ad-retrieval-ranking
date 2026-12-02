@@ -69,3 +69,32 @@ def test_exact_rpc_returns_the_ground_truth_top_k(setup, stub):
         want = {hit["ad_id"] for hit in query["top_k"]}
         # Device differences can reorder near-ties at the cut-off, never more.
         assert len(got & want) >= truth["k"] - 1, query["query"]
+
+
+def test_a_query_embeds_the_same_inside_a_padded_batch(setup):
+    """A batch is padded to its longest text. The attention mask should make
+    padding invisible, so a short query must get (to float tolerance) the same
+    vector inside a batch of longer ones as it does alone."""
+    _, truth, embedder = setup
+    queries = [q["query"] for q in truth["queries"]]
+    together = embedder.encode(queries + ["a much longer query " * 8], batch_size=len(queries) + 1)
+    for i, query in enumerate(queries):
+        alone = embedder.encode([query], batch_size=1)[0]
+        assert np.abs(together[i] - alone).max() < 1e-5, query
+
+
+def test_batched_exact_rpc_returns_the_ground_truth_top_k(setup, stub):
+    _, truth, _ = setup
+    request = pb.RetrieveBatchRequest(
+        queries=[
+            pb.BatchQuery(request_id=str(i), query=q["query"], k=truth["k"])
+            for i, q in enumerate(truth["queries"])
+        ],
+        exact=True,
+    )
+    response = stub.RetrieveBatch(request)
+    assert [r.request_id for r in response.results] == [str(i) for i in range(len(truth["queries"]))]
+    for query, result in zip(truth["queries"], response.results):
+        got = {hit.ad_id for hit in result.hits}
+        want = {hit["ad_id"] for hit in query["top_k"]}
+        assert len(got & want) >= truth["k"] - 1, query["query"]
