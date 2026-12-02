@@ -1,4 +1,4 @@
-"""Stage 3 of the ingestion pipeline: package vectors + metadata for Go.
+"""Stage 3 of the ingestion pipeline: package vectors + metadata for serving.
 
     uv run python -m ingestion.publish
 
@@ -12,10 +12,10 @@ The bundle is three files in a versioned directory:
     ads.jsonl      one ad per line; line i corresponds to vector row i
     manifest.json  the contract: counts, dims, checksums, model identity
 
-Raw float32 rather than JSON because Go can read it with encoding/binary in one
-pass -- no parsing 17 million float strings at startup. Rather than .npy
-because that would need a third-party Go parser to learn the shape; the
-manifest carries the same information in plain JSON.
+Raw float32 rather than JSON because it can be read in one pass (np.fromfile or
+encoding/binary) -- no parsing 17 million float strings at startup. Rather
+than .npy because that would need a format-specific parser to learn the shape;
+the manifest carries the same information in plain JSON.
 """
 
 from __future__ import annotations
@@ -120,7 +120,7 @@ def write_bundle(target: Path, records: list[dict], vectors: np.ndarray,
     target.mkdir(parents=True, exist_ok=True)
 
     # astype("<f4") pins little-endian float32 explicitly rather than relying on
-    # this machine's native order, so the Go loader's assumption is guaranteed
+    # this machine's native order, so a reader's byte-order assumption is guaranteed
     # by the writer instead of by luck.
     payload = np.ascontiguousarray(vectors, dtype="<f4").tobytes()
     vectors_path = target / "vectors.f32"
@@ -256,7 +256,7 @@ def format_summary(manifest: dict) -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ingestion.publish",
-        description="Package embeddings + metadata into a versioned bundle for the Go service.",
+        description="Package embeddings + metadata into a versioned bundle for the retrieval service.",
     )
     parser.add_argument("--clean", type=Path, default=Path("data/clean/ads_clean.jsonl"))
     parser.add_argument("--embedded", type=Path, default=Path("data/embedded"))

@@ -31,16 +31,16 @@ def test_bundle_contains_the_three_files(clean_file, embedded, tmp_path):
 
 
 def test_vectors_file_is_exactly_count_x_dim_x_four_bytes(clean_file, embedded, tmp_path):
-    """Go will size its read off this arithmetic, so it has to hold exactly."""
+    """A reader sizes its read off this arithmetic, so it has to hold exactly."""
     manifest = publish.run(clean_file, embedded, tmp_path / "published")
     size = (tmp_path / "published" / manifest["version"] / "vectors.f32").stat().st_size
     assert size == 12 * 8 * 4
     assert size == manifest["vectors"]["bytes"]
 
 
-def test_raw_bytes_decode_the_way_go_will_read_them(clean_file, embedded, tmp_path):
-    """Decode row 0 with plain struct -- no numpy -- exactly as Go's
-    encoding/binary will, and check it matches what the embedder produced."""
+def test_raw_bytes_decode_with_plain_struct_and_no_numpy(clean_file, embedded, tmp_path):
+    """Decode row 0 with plain struct -- no numpy -- the way any
+    language's binary reader would, and check it matches what the embedder produced."""
     manifest = publish.run(clean_file, embedded, tmp_path / "published")
     bundle = tmp_path / "published" / manifest["version"]
 
@@ -146,7 +146,7 @@ def test_publish_refuses_an_all_zero_vector(clean_file, embedded, tmp_path):
 
 def test_a_refused_publish_leaves_the_previous_bundle_serving(clean_file, embedded, tmp_path):
     """The point of writing LATEST last: a failure part-way through must not
-    disturb whatever the Go service is currently reading."""
+    disturb whatever the retrieval service is currently reading."""
     root = tmp_path / "published"
     good = publish.run(clean_file, embedded, root)
 

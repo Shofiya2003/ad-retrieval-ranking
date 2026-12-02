@@ -1,7 +1,7 @@
 """The retrieval service's bundle loader: the happy path and every refusal.
 
-Mirrors the Go loader's corruption table, so neither side is looser than the
-other about what counts as a servable bundle.
+Each case corrupts a bundle in one specific way and checks the service refuses
+to start rather than serve from it.
 """
 
 import hashlib

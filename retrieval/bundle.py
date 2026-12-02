@@ -1,7 +1,7 @@
 """Load the published bundle for serving, trusting nothing about it.
 
-This is the same contract the Go loader enforces (serving/internal/bundle), now
-on the side that actually searches the vectors. The publisher ran its own
+The retrieval service is the only process that reads the vectors, so it is the
+only place the bundle contract is enforced. The publisher ran its own
 checks, but a bundle can be truncated by a bad copy or edited by hand after it
 was written, and a retrieval service that serves vectors paired with the wrong
 ads gives confident nonsense rather than an error. So every claim the manifest
@@ -54,7 +54,7 @@ class Bundle:
     path: Path
     manifest: dict
     vectors: np.ndarray  # (count, dim) float32, read-only
-    ad_ids: tuple[str, ...]  # ad_ids[row]; the rest of each ad belongs to Go
+    ad_ids: tuple[str, ...]  # ad_ids[row]; the rest of each ad is not needed here
 
     @property
     def dim(self) -> int:

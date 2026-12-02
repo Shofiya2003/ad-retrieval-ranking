@@ -54,8 +54,8 @@ sequenceDiagram
    same pinned model that embedded the ads offline, then searches all 44,200 ad vectors with an
    HNSW index and returns `(ad_id, score)` pairs. Go sends text and gets back IDs, so no vectors
    cross the wire.
-2. **The two services must agree on the data.** Go checks at startup that the service's model
-   and bundle version match its own manifest, and checks `bundle_version` on every response.
+2. **The two services must agree on the data.** Go compares the model and bundle version that
+   `GetInfo` reports with what it expects, and checks `bundle_version` on every response.
    Otherwise an `ad_id` could point at the wrong ad.
 3. **Ranking answers "which relevant ad should win?"** Candidates are scored on relevance plus
    explicit signals such as bid and category from the feature store, which is why bid and
@@ -65,14 +65,14 @@ sequenceDiagram
 
 Everything on the request path reads from memory or Redis, apart from embedding the one short
 query. The expensive step, embedding the ad corpus, happens offline in the Python pipeline,
-which publishes a versioned bundle that both services load at startup.
+which publishes a versioned bundle that the retrieval service loads at startup.
 
 Go's concurrency lets the serving layer hold many requests in flight and fan out to Redis and
 ranking in parallel. On a cache miss, though, throughput is capped by the retrieval service, so
 that ceiling is measured with a load generator rather than assumed.
 
-**Built:** data generation, validation + cleaning, embedding, atomic publishing, the Go loader
-with exact top-k search, and the Python gRPC retrieval service (HNSW + exact search).
+**Built:** data generation, validation + cleaning, embedding, atomic publishing, and the Python
+gRPC retrieval service (HNSW + exact search).
 **In progress:** tuning HNSW against measured recall, the Go gRPC client, Redis, the ranking
 model, the `/rank` HTTP API, and zero-downtime hot reload.
 
@@ -84,11 +84,11 @@ model, the `/rank` HTTP API, and zero-downtime hot reload.
 | Embeddings | **sentence-transformers** 6.0.1 (`all-MiniLM-L6-v2`), **PyTorch** 2.14, **NumPy** 2.4 | Small, fast 384-dim model; runs on Apple Silicon GPU (MPS) |
 | Validation | Python standard library only | The rules stay visible instead of declared in a schema library |
 | Retrieval | **hnswlib** (HNSW), served from Python over **gRPC** (`grpcio`) | C++ core that releases the GIL, and no OpenMP (see below); lives next to the model that embeds queries |
-| Serving | **Go** | Cheap concurrency, deadlines and predictable latency on the request path; the bundle loader is standard library only |
+| Serving | **Go** | Cheap concurrency, deadlines and predictable latency on the request path |
 | Service contract | **gRPC + protobuf** | One versioned `.proto` with generated code in both languages, plus per-call deadlines |
 | Feature store / cache | **Redis** | Per-ad features and hot query results |
 | Data format | JSONL + raw little-endian `float32` + a JSON manifest | Streamable, appendable, and loadable in one pass |
-| Testing | **pytest** (189 fast + 8 model-loading), Go `testing` + benchmarks | Fast suite runs without downloading the model |
+| Testing | **pytest** (189 fast + 8 model-loading) | Fast suite runs without downloading the model |
 | Orchestration | **Make** | Every stage is a gate; a failure stops the pipeline |
 
 ## The data
@@ -127,7 +127,7 @@ a data-quality check you've never seen fire.
 | `data/clean/ads_clean.jsonl` | 14.4 MB | 44,200 accepted, cleaned records |
 | `data/clean/ads_rejected.jsonl` | 2.7 MB | 5,800 rejects, each with a stable reason code |
 | `data/embedded/embeddings.npy` | 67.9 MB | Intermediate 44,200 × 384 embedding matrix |
-| **Published bundle** | **≈ 83 MB** | What the Go service loads (below) |
+| **Published bundle** | **≈ 83 MB** | What the retrieval service loads (below) |
 
 Each published bundle is a versioned directory:
 
@@ -146,35 +146,30 @@ memory-mapped or sharded indexes.
 
 ### How it's loaded into memory
 
-The Go loader treats the bundle as untrusted input and **fails closed**. The service refuses to
-start rather than serve from data it can't verify.
+The retrieval service treats the bundle as untrusted input and **fails closed**. It refuses to
+start rather than serve from data it can't verify (`retrieval/bundle.py`).
 
 1. **Resolve `LATEST`.** It's trimmed, and anything empty or containing `/` or `..` is rejected.
 2. **Validate the manifest before reading any large file.** It checks the format version, that the
    vectors are `float32` / little-endian / row-major, that they're normalised for dot-product
    similarity, that the vector and ad counts agree, and that `bytes == count × dim × 4`. Cheap
    checks run first.
-3. **Vectors.** `os.Stat` must match the expected size, which catches truncation without
-   reading anything. The file is then read in a single pass, hashed with SHA-256 *while* reading,
-   and decoded into **one flat `[]float32`** of 16,972,800 values (~68 MB). Row *i* is
-   `v[i*384 : (i+1)*384]`.
-   - Flat rather than `[][]float32`: one allocation, contiguous memory, and cache-friendly scans.
-   - Decoded explicitly with `encoding/binary` rather than an `unsafe` cast, so it's correct on
-     any CPU byte order. That costs milliseconds.
-   - Every value must be finite and every row's length within `1e-3` of 1.0. Go re-checks this
-     rather than trusting that the Python writer did.
-4. **Ads.** `ads.jsonl` is streamed with a 1 MB-buffered scanner (the default 64 KB line limit
-   is a known trap) and hashed while reading. Each line's `row` must equal its line index, and
-   `ad_id`s must be unique. An `ad_id → row` map is built for lookups.
-5. **Immutable result.** `Load` returns a `*Bundle` that nothing mutates afterwards. Hot reload
-   then becomes building a new bundle in the background and swapping an `atomic.Pointer`, with
-   no locks on the request path.
+3. **Vectors.** The file size must match the manifest, which catches truncation without reading
+   anything. The file is then read once, its SHA-256 checked, and decoded as little-endian
+   `float32` into one contiguous, read-only `(44,200, 384)` array (~68 MB), so nothing
+   downstream can modify it by accident. Every value must be finite and every row's length
+   within `1e-3` of 1.0. The service re-checks this rather than trusting the writer.
+4. **Ads.** `ads.jsonl` is streamed and hashed while reading. Each line's `row` must equal its
+   line index, and `ad_id`s must be unique. Only the ids are kept: row *i* of the vectors is
+   `ad_ids[i]`.
+5. **Immutable result.** Loading returns a frozen `Bundle` that nothing mutates afterwards, so a
+   future hot reload can build a new bundle in the background and swap it in.
 
-Exact top-k search runs on the loaded bundle: a dot product against all 44,200 rows, keeping a
-size-k min-heap, which is O(N log k). It's checked against the Python brute-force results, which
-proves both languages read the bundle format identically. The same exact results are the ground
-truth that HNSW's recall is measured against, which turns the accuracy-vs-speed trade-off into a
-measurement rather than a claim.
+Exact top-k search runs on the loaded vectors: a dot product against all 44,200 rows. It's
+checked against the standalone brute-force probe, which proves the service and the pipeline read
+the bundle format identically. The same exact results are the ground truth that HNSW's recall
+is measured against, which turns the accuracy-vs-speed trade-off into a measurement rather
+than a claim.
 
 ## The retrieval service
 
@@ -197,9 +192,8 @@ query, one over the model's token limit (rejected, never silently truncated), or
 
 **Startup is ordered so a client that can connect can be served:**
 
-1. Verify the bundle. This is the same contract as the Go loader (manifest first, then sizes,
-   SHA-256, finite unit vectors, row alignment, unique ids), checked again because this is the
-   side that searches the vectors.
+1. Verify the bundle: manifest first, then sizes, SHA-256, finite unit vectors, row alignment
+   and unique ids.
 2. Load the model the manifest names, and refuse to start if its name, revision or dimension
    differ.
 3. Build the indexes.
@@ -261,7 +255,7 @@ nobody is waiting on it. The serving path embeds only the single short query.
 | Token gate | The model truncates at 256 tokens without saying so. Token counts are checked with the model's own tokenizer before embedding. |
 | Staleness guard | Publishing stale vectors after re-validating would pair every vector with the *wrong* ad. Publish re-hashes the clean data and refuses if it changed. |
 | Integrity checks | A NaN row is invisible to search, and an all-zero row can never be retrieved. Both are rejected. |
-| Model identity in the manifest | Query and ad vectors from different models give plausible-looking scores that mean nothing. The retrieval service reads the model from the manifest instead of hard-coding it, and Go checks it at startup. |
+| Model identity in the manifest | Query and ad vectors from different models give plausible-looking scores that mean nothing. The retrieval service reads the model from the manifest instead of hard-coding it, and `GetInfo` lets a client check it before sending traffic. |
 | Atomic publishing | The bundle is written to a staging directory, `fsync`ed and renamed; `LATEST` is updated last. Readers see the old bundle or the new one, never a mixture. |
 
 ## Results so far (Apple M4)
@@ -288,9 +282,9 @@ limits of using category as a stand-in for a real relevance label.
 ## Running it
 
 ```bash
-uv sync --extra dev --extra serve   # Python; Go 1.22+ is also needed for the serving side
+uv sync --extra dev --extra serve
 
-make pipeline    # generate -> validate -> embed -> publish -> probe -> ground-truth -> loadcheck
+make pipeline    # generate -> validate -> embed -> publish -> probe -> ground-truth
 
 # or one stage at a time
 uv run python scripts/generate_raw_ads.py --count 50000 --seed 42
@@ -300,19 +294,14 @@ uv run python -m ingestion.embed                        # gate: fails on token-l
 uv run python -m ingestion.publish                      # gate: fails on stale or broken vectors
 uv run python scripts/probe_embeddings.py               # brute-force sanity search
 make ground-truth   # exact top-10 + query vectors -> data/eval/ground_truth.json
-make loadcheck      # Go loads + verifies the latest bundle; non-zero exit if it refuses
 make retrieval      # gRPC retrieval service on :50051 (PORT=... to change)
 make proto          # regenerate gRPC code after editing the .proto; make proto-check verifies it
 
 make test        # Python fast suite, no model download
 make test-slow   # the tests that load the real model
-make go-test     # Go: corruption cases, self-match, parity with Python
-make go-bench    # Go: load time and exact top-k latency
 ```
 
-The Go tests that need real data (self-match, Python parity, benchmarks) skip on a fresh clone
-because `data/` is gitignored. The parity test **fails** rather than skips if the ground truth
-was taken from a different bundle than `LATEST` points to.
+Tests that need real data skip on a fresh clone because `data/` is gitignored.
 
 ## Layout
 
@@ -332,27 +321,19 @@ scripts/
   check_oracle.py       diffs the report against the oracle
   probe_embeddings.py   exact brute-force search; also the retrieval ground truth
 retrieval/
-  bundle.py     load + verify the bundle: the Go loader's contract, in Python
+  bundle.py     load + verify the bundle; refuses to serve anything it can't prove intact
   index.py      ExactIndex (numpy) and HNSWIndex (hnswlib), one search interface
   service.py    gRPC servicer: validate -> clean -> embed -> search -> ad_ids; server setup
   __main__.py   CLI: verify -> load model -> build -> warm up -> serve; graceful shutdown
 proto/adretrieval/v1/retrieval.proto   the gRPC contract
 adretrieval/v1/         generated Python code (committed; make proto-check keeps it current)
 tests/                  pytest suite (fast + model-loading)
-serving/                Go module, standard library only
-  internal/bundle/
-    manifest.go   manifest structs + contract checks, before any large file is read
-    vectors.go    chunked read, SHA-256 while reading, flat []float32, finite + unit-norm checks
-    ads.go        streams ads.jsonl, row i <-> line i, unique ad_ids, ad_id -> row index
-    bundle.go     Load: LATEST -> verified, immutable *Bundle
-    search.go     exact TopK with a size-k min-heap
-  cmd/loadcheck/  CLI: load, verify, report load time + heap
+serving/                Go module for the request-path layer (not built yet)
 ```
 
-Python and Go share one repository but no code. They have two interfaces. The first is the
-bundle on disk, described by its manifest, so a format change lands in one commit with tests on
-both sides. The second is the gRPC contract: one versioned `.proto` file, with code generated
-for each language.
+The two services share one repository but no code, and their interface is the gRPC contract:
+one versioned `.proto` file, with code generated for each language. The retrieval service is
+the only process that reads the bundle, so the on-disk format is private to the Python side.
 
 `embed.py` depends on a small `Embedder` protocol rather than on `sentence-transformers`
 directly. The fast test suite plugs in a deterministic fake, so it never downloads 90 MB or

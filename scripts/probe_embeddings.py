@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
 """Brute-force search over a published bundle. Two jobs, both important.
 
-1. SANITY. Before any Go exists, check the vectors actually capture meaning:
+1. SANITY. Before building any serving code, check the vectors actually capture meaning:
    run real queries and look at what comes back. If "lower my tax bill" returns
    dog beds, everything downstream is built on sand and better to know now.
 
-2. GROUND TRUTH FOR PHASE 4. This search is EXACT -- it compares the query
-   against all 44,200 ads. HNSW in Phase 4 is APPROXIMATE, so its recall
+2. GROUND TRUTH FOR HNSW RECALL. This search is EXACT -- it compares the query
+   against all 44,200 ads. HNSW is APPROXIMATE, so its recall
    ("what fraction of the true top-K did it actually find?") can only be
    measured against an exact answer. --dump-ground-truth writes these results
-   for Phase 4 to score itself against, which is what turns the
+   for HNSW to score itself against, which is what turns the
    accuracy-vs-speed tradeoff into a measurement instead of a claim.
 
    The dump also carries each query's vector and the bundle it was taken
-   from, so the Go loader's exact search can be checked against this one
-   before Go is able to embed text itself.
+   from, so recall can be scored without loading the embedding model.
 
     python scripts/probe_embeddings.py
 """
@@ -52,7 +51,7 @@ def load_bundle(bundle: Path) -> tuple[dict, np.ndarray, list[dict]]:
     manifest = json.loads((bundle / "manifest.json").read_text())
     spec = manifest["vectors"]
 
-    # Read the raw bytes back the same way Go will: a flat little-endian
+    # Read the raw bytes back the same way any reader would: a flat little-endian
     # float32 array, reshaped using the count and dim from the manifest.
     vectors = np.fromfile(bundle / spec["file"], dtype="<f4").reshape(spec["count"], spec["dim"])
 
@@ -133,7 +132,7 @@ def main() -> int:
     if args.dump_ground_truth:
         payload = {
             "bundle": str(bundle),
-            # The stamp. Go refuses to compare against ground truth taken from
+            # The stamp. Recall scoring must refuse ground truth taken from
             # a different bundle: old answers against new vectors would report
             # nonsense either way.
             "bundle_version": bundle.name,
@@ -144,9 +143,9 @@ def main() -> int:
                 {
                     "query": query,
                     "expected_category": expected,
-                    # Go cannot embed text yet, so it searches with the exact
-                    # query vector Python used. This file is test data; the
-                    # published bundle itself is untouched.
+                    # The exact query vector used, so recall can be scored without
+                    # re-embedding. This file is test data; the published
+                    # bundle itself is untouched.
                     "vector": [float(x) for x in query_vectors[row]],
                     "top_k": [
                         {"ad_id": ads[int(i)]["ad_id"], "row": int(i), "score": float(s)}

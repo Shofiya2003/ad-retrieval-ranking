@@ -17,7 +17,7 @@ def sha256_of_file(path: Path | str) -> str:
       * Phase 1 stamps the input it validated into its report (provenance).
       * Phase 2 checks the clean file has not changed since it was embedded
         (staleness -- see publish.py).
-      * The published manifest records each bundle file, so the Go loader can
+      * The published manifest records each bundle file, so a reader can
         detect a truncated or corrupted download before trusting the bytes.
     """
     digest = hashlib.sha256()
