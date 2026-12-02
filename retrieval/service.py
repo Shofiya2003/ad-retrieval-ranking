@@ -67,6 +67,7 @@ class RetrievalServicer(retrieval_pb2_grpc.RetrievalServiceServicer):
         self._max_batch_size = max_batch_size
 
     def Retrieve(self, request, context):
+        entered = time.perf_counter()
         outcomes, embed_s, search_s = self._run([(request.query, request.k)], request.exact)
         outcome = outcomes[0]
         if outcome.error is not None:
@@ -76,9 +77,11 @@ class RetrievalServicer(retrieval_pb2_grpc.RetrievalServiceServicer):
             bundle_version=self._bundle.version,
             embed_us=_us(embed_s),
             search_us=_us(search_s),
+            total_us=_us(time.perf_counter() - entered),
         )
 
     def RetrieveBatch(self, request, context):
+        entered = time.perf_counter()
         size = len(request.queries)
         if not 1 <= size <= self._max_batch_size:
             context.abort(
@@ -97,6 +100,7 @@ class RetrievalServicer(retrieval_pb2_grpc.RetrievalServiceServicer):
             bundle_version=self._bundle.version,
             embed_us=_us(embed_s),
             search_us=_us(search_s),
+            total_us=_us(time.perf_counter() - entered),
         )
 
     def _run(

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Request is one validated ranking request.
@@ -30,6 +31,30 @@ type Response struct {
 	Ads           []Ad
 	// Set when the answer came from a fallback rather than full retrieval.
 	Degraded bool
+	// Where the time went, when the Ranker knows. Nil for rankers that
+	// don't measure (Fake).
+	Timing *Timing
+}
+
+// Timing breaks one request's time into stages:
+//
+//	Queue   waiting for a free replica slot, until its batch was sent
+//	RPC     the gRPC round trip for its batch, as Go saw it
+//	Python  time inside Python's handler, part of RPC
+//	Embed   embedding the batch, part of Python
+//	Search  HNSW search for the batch, part of Python
+//
+// RPC - Python is transport: network, serialization, waiting for a Python
+// worker thread. Python - Embed - Search is Python's other work: cleaning,
+// tokenizing, building the response. Embed, Search and Python cover the whole
+// batch, which every request in it waited for.
+type Timing struct {
+	Queue     time.Duration
+	RPC       time.Duration
+	Python    time.Duration
+	Embed     time.Duration
+	Search    time.Duration
+	BatchSize int
 }
 
 // Ranker returns the best ads for one query. Implementations must respect

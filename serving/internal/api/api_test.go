@@ -77,6 +77,42 @@ func TestRankHappyPath(t *testing.T) {
 	}
 }
 
+func TestStageTimingsAreReportedWhenTheRankerMeasuresThem(t *testing.T) {
+	s := newServer(t, rankerFunc(func(context.Context, rank.Request) (rank.Response, error) {
+		return rank.Response{BundleVersion: "v1", Timing: &rank.Timing{
+			Queue: 3 * time.Millisecond, RPC: 20 * time.Millisecond, Python: 18 * time.Millisecond,
+			Embed: 12 * time.Millisecond, Search: 4 * time.Millisecond, BatchSize: 7,
+		}}, nil
+	}))
+	rec := post(t, s, `{"query": "x"}`)
+	var resp struct {
+		TimingsMS map[string]float64 `json:"timings_ms"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]float64{"queue": 3, "rpc": 20, "transport": 2, "python": 18, "embed": 12, "search": 4, "batch_size": 7}
+	for k, v := range want {
+		if resp.TimingsMS[k] != v {
+			t.Errorf("timings_ms.%s = %v, want %v", k, resp.TimingsMS[k], v)
+		}
+	}
+	if resp.TimingsMS["total"] <= 0 {
+		t.Error("total missing")
+	}
+}
+
+func TestOnlyTotalWithoutStageTimings(t *testing.T) {
+	rec := post(t, newServer(t, rank.Fake{}), `{"query": "x"}`)
+	var resp struct {
+		TimingsMS map[string]float64 `json:"timings_ms"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &resp)
+	if len(resp.TimingsMS) != 1 || resp.TimingsMS["total"] <= 0 {
+		t.Fatalf("timings_ms = %v, want only total", resp.TimingsMS)
+	}
+}
+
 func TestOmittedKUsesDefault(t *testing.T) {
 	var gotK int
 	s := newServer(t, rankerFunc(func(_ context.Context, req rank.Request) (rank.Response, error) {

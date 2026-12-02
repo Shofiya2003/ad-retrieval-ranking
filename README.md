@@ -349,6 +349,36 @@ cost no failed requests: it left rotation after one failed batch, whose request 
 the other replica, and it rejoined about a second after its restart finished. Before the fix
 below, it took gRPC much longer to notice.
 
+**Per-stage timing.** Every response's `timings_ms` breaks the request down: `queue` (waiting
+for a free replica slot), `rpc` (the gRPC round trip), and within it `python` (Python's handler,
+which reports its own time), `embed`, `search` and `transport` (rpc − python: network,
+serialization, waiting for a Python thread). The batcher also records every request, including
+those whose handler already returned a `504`, grouped by outcome: `ok`, `late` (the answer came
+back after the deadline), `expired` (dropped while queued), `rejected` and `failed`.
+`GET /debug/timings` reports percentiles per stage and outcome, and `cmd/loadgen` prints them
+after each run.
+
+Two replicas on the M4 CPU, 64 clients, 10 s:
+
+```
+stage (ms)    |  ok (n=13,129)        |  late (n=380)
+              |  p50    p99    max    |  p50    p99    max
+total         |  42.7   94.4  100.0   | 103.4  147.6  149.0
+queue         |   4.5   21.7   43.5   |   8.4   61.7   61.7
+rpc           |  37.9   85.4   99.4   |  94.1  129.2  129.2
+  python      |  37.3   84.5   90.1   |   (cut off at the deadline, see below)
+    embed     |  26.1   68.8   76.9   |
+    search    |   9.7   26.9   33.7   |
+batch_size    |  21     32     32     |  26     32     32
+```
+
+Late requests didn't wait long in the queue (p50 8 ms). Their batch was slow: the call took
+90–130 ms where an on-time batch takes about 38 ms. Embedding is most of Python's time, then
+search. A batch of 21 took 26 ms to embed here, against about 12 ms on an idle machine: four
+batches run at once on one laptop (two replicas × two slots), sharing the same matrix hardware.
+For most late requests the call was cancelled at the deadline, so Python's own numbers never came
+back and the whole call shows as `transport`.
+
 **Two more bugs found on the way.** A retried request could pick the dead replica's *other*
 token and use its last attempt there; a replica's tokens are now all held back once it's out.
 And gRPC backs off between reconnect attempts up to 120 s by default, so a replica restarting

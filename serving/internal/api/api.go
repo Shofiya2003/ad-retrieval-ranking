@@ -70,8 +70,34 @@ type rankResponse struct {
 	TimingsMS     timings   `json:"timings_ms"`
 }
 
+// timings is where the request's time went, in milliseconds. Total is
+// measured here; the stages come from the Ranker and are left out when it
+// doesn't measure them (the fake ranker).
 type timings struct {
 	Total float64 `json:"total"`
+	*stages
+}
+
+type stages struct {
+	Queue     float64 `json:"queue"`
+	RPC       float64 `json:"rpc"`
+	Transport float64 `json:"transport"`
+	Python    float64 `json:"python"`
+	Embed     float64 `json:"embed"`
+	Search    float64 `json:"search"`
+	BatchSize int     `json:"batch_size"`
+}
+
+func newTimings(total time.Duration, t *rank.Timing) timings {
+	out := timings{Total: ms(total)}
+	if t != nil {
+		out.stages = &stages{
+			Queue: ms(t.Queue), RPC: ms(t.RPC), Transport: ms(t.RPC - t.Python),
+			Python: ms(t.Python), Embed: ms(t.Embed), Search: ms(t.Search),
+			BatchSize: t.BatchSize,
+		}
+	}
+	return out
 }
 
 type errorResponse struct {
@@ -92,7 +118,7 @@ func (s *Server) handleRank(w http.ResponseWriter, r *http.Request) {
 	req, apiErr := s.decode(w, r)
 	if apiErr != nil {
 		s.writeError(w, id, apiErr)
-		s.logRequest(id, apiErr.status, start, 0, 0, apiErr.message)
+		s.logRequest(id, apiErr.status, start, 0, 0, apiErr.message, nil)
 		return
 	}
 	req.ID = id
@@ -106,7 +132,7 @@ func (s *Server) handleRank(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		apiErr := classify(err, r.Context())
 		s.writeError(w, id, apiErr)
-		s.logRequest(id, apiErr.status, start, len(req.Query), req.K, err.Error())
+		s.logRequest(id, apiErr.status, start, len(req.Query), req.K, err.Error(), nil)
 		return
 	}
 
@@ -119,9 +145,9 @@ func (s *Server) handleRank(w http.ResponseWriter, r *http.Request) {
 		BundleVersion: resp.BundleVersion,
 		Degraded:      resp.Degraded,
 		Ads:           ads,
-		TimingsMS:     timings{Total: ms(time.Since(start))},
+		TimingsMS:     newTimings(time.Since(start), resp.Timing),
 	})
-	s.logRequest(id, http.StatusOK, start, len(req.Query), req.K, "")
+	s.logRequest(id, http.StatusOK, start, len(req.Query), req.K, "", resp.Timing)
 }
 
 type apiError struct {
@@ -247,7 +273,7 @@ func (s *Server) writeJSON(w http.ResponseWriter, status int, v any) {
 
 // logRequest records one line per request. The query text is left out on
 // purpose: it's user input and may be personal. Its length is enough to debug.
-func (s *Server) logRequest(id string, status int, start time.Time, queryBytes, k int, detail string) {
+func (s *Server) logRequest(id string, status int, start time.Time, queryBytes, k int, detail string, t *rank.Timing) {
 	level := slog.LevelInfo
 	if status >= 500 && status != statusClientClosedRequest {
 		level = slog.LevelWarn
@@ -258,6 +284,10 @@ func (s *Server) logRequest(id string, status int, start time.Time, queryBytes, 
 	}
 	if detail != "" {
 		attrs = append(attrs, "detail", detail)
+	}
+	if t != nil {
+		attrs = append(attrs, "queue_ms", ms(t.Queue), "rpc_ms", ms(t.RPC), "python_ms", ms(t.Python),
+			"embed_ms", ms(t.Embed), "search_ms", ms(t.Search), "batch_size", t.BatchSize)
 	}
 	s.log.Log(context.Background(), level, "rank", attrs...)
 }

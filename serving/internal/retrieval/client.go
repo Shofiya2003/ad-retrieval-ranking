@@ -53,6 +53,7 @@ type Result struct {
 type Stats struct {
 	Embed  time.Duration
 	Search time.Duration
+	Total  time.Duration // all of Python's handler, Embed and Search included
 }
 
 // Info is what a replica reported about itself at startup.
@@ -202,6 +203,7 @@ func (c *Client) RetrieveBatch(ctx context.Context, queries []Query, exact bool)
 	stats := Stats{
 		Embed:  time.Duration(resp.GetEmbedUs()) * time.Microsecond,
 		Search: time.Duration(resp.GetSearchUs()) * time.Microsecond,
+		Total:  time.Duration(resp.GetTotalUs()) * time.Microsecond,
 	}
 	return out, stats, nil
 }

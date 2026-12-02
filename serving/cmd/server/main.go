@@ -15,6 +15,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -58,6 +59,7 @@ func run() error {
 	}
 
 	var ranker rank.Ranker
+	var timings *batch.Batcher // set when batching, for /debug/timings
 	if *fake {
 		ranker = rank.Fake{}
 		log.Warn("using the fake ranker: responses are made up, bundle_version is \"fake\"")
@@ -107,13 +109,14 @@ func run() error {
 					"retried", s.Retried, "expired", s.Expired, "rejected", s.Rejected, "unavailable", s.Unavailable)
 			}()
 			ranker = batcher
+			timings = batcher
 		}
 	}
 
 	srv := api.New(ranker, cfg.Request, log)
 	httpServer := &http.Server{
 		Addr:              cfg.HTTP.Addr,
-		Handler:           srv.Routes(),
+		Handler:           withDebug(srv.Routes(), timings, log),
 		ReadHeaderTimeout: cfg.HTTP.ReadHeaderTimeout.Std(),
 		ReadTimeout:       cfg.HTTP.ReadTimeout.Std(),
 		WriteTimeout:      cfg.HTTP.WriteTimeout.Std(),
@@ -157,4 +160,30 @@ func run() error {
 	}
 	log.Info("stopped")
 	return nil
+}
+
+// withDebug adds /debug/timings next to the API when the batcher is in use:
+// GET reports where requests spent their time, grouped by outcome, and
+// DELETE starts a fresh window (the load generator does this before a run).
+// It's on the same port as the API, which is fine locally; a production
+// server would put it on an internal port or export metrics instead.
+func withDebug(routes http.Handler, b *batch.Batcher, log *slog.Logger) http.Handler {
+	if b == nil {
+		return routes
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", routes)
+	mux.HandleFunc("GET /debug/timings", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(b.Timings()); err != nil {
+			log.Error("encode timings", "err", err)
+		}
+	})
+	mux.HandleFunc("DELETE /debug/timings", func(w http.ResponseWriter, _ *http.Request) {
+		b.ResetTimings()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	return mux
 }

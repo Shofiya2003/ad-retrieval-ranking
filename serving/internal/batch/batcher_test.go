@@ -89,7 +89,7 @@ func (f *fakeReplica) RetrieveBatch(ctx context.Context, qs []retrieval.Query, _
 		}
 		out[i] = retrieval.Result{Ads: ads}
 	}
-	return out, retrieval.Stats{}, nil
+	return out, retrieval.Stats{Embed: 2 * time.Millisecond, Search: time.Millisecond, Total: 4 * time.Millisecond}, nil
 }
 
 func (f *fakeReplica) received() [][]string {

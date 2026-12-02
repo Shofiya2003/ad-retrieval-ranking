@@ -57,6 +57,10 @@ message RetrieveResponse {
   string bundle_version = 2;
   uint32 embed_us = 3;
   uint32 search_us = 4;
+  // Time inside the handler, from the call reaching it to the response being
+  // built. The caller's round trip minus this is time outside Python's
+  // handler: network, serialization, waiting for a worker thread.
+  uint32 total_us = 5;
 }
 
 message RetrieveBatchRequest {
@@ -83,6 +87,9 @@ message RetrieveBatchResponse {
   // Time for the whole batch, not per query.
   uint32 embed_us = 3;
   uint32 search_us = 4;
+  // Time inside the handler for the whole batch: embed and search plus
+  // cleaning, tokenizing and building the response. See RetrieveResponse.
+  uint32 total_us = 5;
 }
 
 message QueryResult {

@@ -216,6 +216,10 @@ type RetrieveResponse struct {
 	BundleVersion string `protobuf:"bytes,2,opt,name=bundle_version,json=bundleVersion,proto3" json:"bundle_version,omitempty"`
 	EmbedUs       uint32 `protobuf:"varint,3,opt,name=embed_us,json=embedUs,proto3" json:"embed_us,omitempty"`
 	SearchUs      uint32 `protobuf:"varint,4,opt,name=search_us,json=searchUs,proto3" json:"search_us,omitempty"`
+	// Time inside the handler, from the call reaching it to the response being
+	// built. The caller's round trip minus this is time outside Python's
+	// handler: network, serialization, waiting for a worker thread.
+	TotalUs       uint32 `protobuf:"varint,5,opt,name=total_us,json=totalUs,proto3" json:"total_us,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -274,6 +278,13 @@ func (x *RetrieveResponse) GetEmbedUs() uint32 {
 func (x *RetrieveResponse) GetSearchUs() uint32 {
 	if x != nil {
 		return x.SearchUs
+	}
+	return 0
+}
+
+func (x *RetrieveResponse) GetTotalUs() uint32 {
+	if x != nil {
+		return x.TotalUs
 	}
 	return 0
 }
@@ -402,8 +413,11 @@ type RetrieveBatchResponse struct {
 	// One bundle for the whole batch: every result came from it.
 	BundleVersion string `protobuf:"bytes,2,opt,name=bundle_version,json=bundleVersion,proto3" json:"bundle_version,omitempty"`
 	// Time for the whole batch, not per query.
-	EmbedUs       uint32 `protobuf:"varint,3,opt,name=embed_us,json=embedUs,proto3" json:"embed_us,omitempty"`
-	SearchUs      uint32 `protobuf:"varint,4,opt,name=search_us,json=searchUs,proto3" json:"search_us,omitempty"`
+	EmbedUs  uint32 `protobuf:"varint,3,opt,name=embed_us,json=embedUs,proto3" json:"embed_us,omitempty"`
+	SearchUs uint32 `protobuf:"varint,4,opt,name=search_us,json=searchUs,proto3" json:"search_us,omitempty"`
+	// Time inside the handler for the whole batch: embed and search plus
+	// cleaning, tokenizing and building the response. See RetrieveResponse.
+	TotalUs       uint32 `protobuf:"varint,5,opt,name=total_us,json=totalUs,proto3" json:"total_us,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -462,6 +476,13 @@ func (x *RetrieveBatchResponse) GetEmbedUs() uint32 {
 func (x *RetrieveBatchResponse) GetSearchUs() uint32 {
 	if x != nil {
 		return x.SearchUs
+	}
+	return 0
+}
+
+func (x *RetrieveBatchResponse) GetTotalUs() uint32 {
+	if x != nil {
+		return x.TotalUs
 	}
 	return 0
 }
@@ -747,12 +768,13 @@ const file_adretrieval_v1_retrieval_proto_rawDesc = "" +
 	"\x03Hit\x12\x13\n" +
 	"\x05ad_id\x18\x01 \x01(\tR\x04adId\x12\x10\n" +
 	"\x03row\x18\x02 \x01(\rR\x03row\x12\x14\n" +
-	"\x05score\x18\x03 \x01(\x02R\x05score\"\x9a\x01\n" +
+	"\x05score\x18\x03 \x01(\x02R\x05score\"\xb5\x01\n" +
 	"\x10RetrieveResponse\x12'\n" +
 	"\x04hits\x18\x01 \x03(\v2\x13.adretrieval.v1.HitR\x04hits\x12%\n" +
 	"\x0ebundle_version\x18\x02 \x01(\tR\rbundleVersion\x12\x19\n" +
 	"\bembed_us\x18\x03 \x01(\rR\aembedUs\x12\x1b\n" +
-	"\tsearch_us\x18\x04 \x01(\rR\bsearchUs\"b\n" +
+	"\tsearch_us\x18\x04 \x01(\rR\bsearchUs\x12\x19\n" +
+	"\btotal_us\x18\x05 \x01(\rR\atotalUs\"b\n" +
 	"\x14RetrieveBatchRequest\x124\n" +
 	"\aqueries\x18\x01 \x03(\v2\x1a.adretrieval.v1.BatchQueryR\aqueries\x12\x14\n" +
 	"\x05exact\x18\x02 \x01(\bR\x05exact\"O\n" +
@@ -761,12 +783,13 @@ const file_adretrieval_v1_retrieval_proto_rawDesc = "" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x14\n" +
 	"\x05query\x18\x02 \x01(\tR\x05query\x12\f\n" +
-	"\x01k\x18\x03 \x01(\rR\x01k\"\xad\x01\n" +
+	"\x01k\x18\x03 \x01(\rR\x01k\"\xc8\x01\n" +
 	"\x15RetrieveBatchResponse\x125\n" +
 	"\aresults\x18\x01 \x03(\v2\x1b.adretrieval.v1.QueryResultR\aresults\x12%\n" +
 	"\x0ebundle_version\x18\x02 \x01(\tR\rbundleVersion\x12\x19\n" +
 	"\bembed_us\x18\x03 \x01(\rR\aembedUs\x12\x1b\n" +
-	"\tsearch_us\x18\x04 \x01(\rR\bsearchUs\"\x87\x01\n" +
+	"\tsearch_us\x18\x04 \x01(\rR\bsearchUs\x12\x19\n" +
+	"\btotal_us\x18\x05 \x01(\rR\atotalUs\"\x87\x01\n" +
 	"\vQueryResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12'\n" +

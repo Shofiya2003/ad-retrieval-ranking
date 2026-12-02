@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync/atomic"
+	"time"
 
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/rank"
 )
@@ -29,12 +30,16 @@ func NewUnbatched(clients []*Client) (*Unbatched, error) {
 
 func (u *Unbatched) Rank(ctx context.Context, req rank.Request) (rank.Response, error) {
 	c := u.clients[u.next.Add(1)%uint64(len(u.clients))]
-	results, _, err := c.RetrieveBatch(ctx, []Query{{RequestID: req.ID, Text: req.Query, K: req.K}}, false)
+	sent := time.Now()
+	results, stats, err := c.RetrieveBatch(ctx, []Query{{RequestID: req.ID, Text: req.Query, K: req.K}}, false)
 	if err != nil {
 		return rank.Response{}, err
 	}
 	if results[0].Err != nil {
 		return rank.Response{}, results[0].Err
 	}
-	return rank.Response{BundleVersion: c.Info().BundleVersion, Ads: results[0].Ads}, nil
+	timing := &rank.Timing{
+		RPC: time.Since(sent), Python: stats.Total, Embed: stats.Embed, Search: stats.Search, BatchSize: 1,
+	}
+	return rank.Response{BundleVersion: c.Info().BundleVersion, Ads: results[0].Ads, Timing: timing}, nil
 }

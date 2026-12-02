@@ -66,7 +66,7 @@ func (f *fakeReplica) RetrieveBatch(ctx context.Context, req *retrievalv1.Retrie
 	if f.fail != nil {
 		return nil, f.fail
 	}
-	resp := &retrievalv1.RetrieveBatchResponse{BundleVersion: f.info.GetBundleVersion(), EmbedUs: 1500, SearchUs: 400}
+	resp := &retrievalv1.RetrieveBatchResponse{BundleVersion: f.info.GetBundleVersion(), EmbedUs: 1500, SearchUs: 400, TotalUs: 2100}
 	for _, q := range req.GetQueries() {
 		r := &retrievalv1.QueryResult{RequestId: q.GetRequestId()}
 		if q.GetQuery() == "" {
@@ -196,7 +196,7 @@ func TestRetrieveBatchReturnsResultsInQueryOrder(t *testing.T) {
 			t.Errorf("result %d = %+v, want ads for %q", i, results[i], want)
 		}
 	}
-	if stats.Embed != 1500*time.Microsecond || stats.Search != 400*time.Microsecond {
+	if stats.Embed != 1500*time.Microsecond || stats.Search != 400*time.Microsecond || stats.Total != 2100*time.Microsecond {
 		t.Errorf("stats = %+v", stats)
 	}
 }

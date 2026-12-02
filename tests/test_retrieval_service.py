@@ -94,6 +94,19 @@ def test_timings_are_reported(stub):
     response = stub.Retrieve(pb.RetrieveRequest(query="running shoes", k=3))
     assert response.embed_us > 0
     assert response.search_us > 0
+    assert response.total_us >= response.embed_us + response.search_us
+
+
+def test_batch_timings_cover_the_whole_handler(stub):
+    response = stub.RetrieveBatch(
+        pb.RetrieveBatchRequest(queries=[
+            pb.BatchQuery(request_id="a", query="running shoes", k=3),
+            pb.BatchQuery(request_id="b", query="tax", k=3),
+        ])
+    )
+    assert response.embed_us > 0
+    assert response.search_us > 0
+    assert response.total_us >= response.embed_us + response.search_us
 
 
 @pytest.mark.parametrize(
