@@ -1,0 +1,467 @@
+// Package batch groups concurrent requests into batches for the Python
+// retrieval replicas, and hands each result back to the request it belongs to.
+//
+// Three kinds of goroutine and two kinds of channel:
+//
+//	handler goroutine (one per HTTP request, from net/http)
+//	   Rank: puts a *pending on the queue, then waits on its own reply
+//	   channel or its deadline, whichever comes first.
+//	        |
+//	   queue (one, bounded): requests waiting to be batched
+//	        |
+//	collector goroutine (one, lives as long as the Batcher)
+//	   takes the first waiting request, then a slot token naming a replica
+//	   with room for another batch, then whatever else is already queued,
+//	   up to that replica's max batch size.
+//	        |
+//	sender goroutine (one per batch, exits when the batch is done)
+//	   one RetrieveBatch call, then results[i] -> batch[i].reply, then the
+//	   slot token goes back.
+//
+// Nothing waits on a timer. While every slot is busy the queue grows, and the
+// next free slot takes everything waiting, so batches grow with load. At light
+// load a request finds a free slot at once and travels alone.
+//
+// A replica that can't be reached is taken out of rotation: its slot tokens
+// aren't handed back, so no new batch goes to it, and that batch's requests
+// are queued again for another replica. A background probe returns the
+// tokens once the replica answers again.
+package batch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/rank"
+	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/retrieval"
+)
+
+// Replica is what the batcher needs from one retrieval server.
+// *retrieval.Client implements it.
+type Replica interface {
+	Name() string
+	Info() retrieval.Info
+	RetrieveBatch(ctx context.Context, queries []retrieval.Query, exact bool) ([]retrieval.Result, retrieval.Stats, error)
+	Ping(ctx context.Context) error
+}
+
+// Backend is a replica plus how much work the batcher may give it.
+type Backend struct {
+	Replica     Replica
+	MaxInflight int // slot tokens: batches outstanding at once
+	MaxBatch    int // queries per batch
+}
+
+// Options tune behaviour that tests need to change.
+type Options struct {
+	QueueSize int
+	// MaxAttempts is how many replicas a request may be sent to before it
+	// fails with rank.ErrUnavailable. 2 means one retry.
+	MaxAttempts int
+	// ProbeInterval is the first wait between health probes of a replica
+	// that is out of rotation; it doubles up to ProbeMaxInterval.
+	ProbeInterval    time.Duration
+	ProbeMaxInterval time.Duration
+	ProbeTimeout     time.Duration
+}
+
+func DefaultOptions(queueSize int) Options {
+	return Options{
+		QueueSize:        queueSize,
+		MaxAttempts:      2,
+		ProbeInterval:    100 * time.Millisecond,
+		ProbeMaxInterval: 2 * time.Second,
+		ProbeTimeout:     500 * time.Millisecond,
+	}
+}
+
+// pending is one request waiting for its answer.
+type pending struct {
+	ctx      context.Context // the request's own: carries its deadline
+	req      rank.Request
+	reply    chan outcome // buffered(1): a sender never blocks on a request that gave up
+	attempts int          // replicas tried so far; only touched by whoever holds p
+}
+
+type outcome struct {
+	resp rank.Response
+	err  error
+}
+
+// replica is the batcher's view of one backend.
+type replica struct {
+	Backend
+	bundle string
+
+	mu         sync.Mutex
+	retired    int  // slot tokens held back while the replica is out of rotation
+	recovering bool // a probe goroutine is running
+}
+
+type Batcher struct {
+	opts     Options
+	log      *slog.Logger
+	replicas []*replica
+
+	queue chan *pending
+	ready chan *replica // slot tokens; each names the replica it belongs to
+	// live is the number of tokens not held back, i.e. capacity in rotation.
+	// Zero means every replica is down, so requests fail at once instead of
+	// queueing until their deadline.
+	live atomic.Int64
+
+	stop      chan struct{}
+	stopOnce  sync.Once
+	collector sync.WaitGroup // the collector goroutine
+	work      sync.WaitGroup // senders and probes
+
+	stats counters
+}
+
+// New starts the collector. Callers must Close the Batcher when done.
+func New(backends []Backend, opts Options, log *slog.Logger) (*Batcher, error) {
+	if len(backends) == 0 {
+		return nil, errors.New("batch: no replicas")
+	}
+	if opts.QueueSize < 1 || opts.MaxAttempts < 1 || opts.ProbeInterval <= 0 ||
+		opts.ProbeMaxInterval < opts.ProbeInterval || opts.ProbeTimeout <= 0 {
+		return nil, fmt.Errorf("batch: invalid options %+v", opts)
+	}
+
+	tokens := 0
+	replicas := make([]*replica, len(backends))
+	for i, be := range backends {
+		if be.MaxInflight < 1 || be.MaxBatch < 1 {
+			return nil, fmt.Errorf("batch: replica %s needs max_inflight and max_batch of at least 1", be.Replica.Name())
+		}
+		replicas[i] = &replica{Backend: be, bundle: be.Replica.Info().BundleVersion}
+		tokens += be.MaxInflight
+	}
+
+	b := &Batcher{
+		opts:     opts,
+		log:      log,
+		replicas: replicas,
+		queue:    make(chan *pending, opts.QueueSize),
+		ready:    make(chan *replica, tokens),
+		stop:     make(chan struct{}),
+	}
+	// Interleave tokens across replicas so the first batches spread out
+	// instead of filling one replica's slots before touching the next.
+	for round := 0; ; round++ {
+		added := false
+		for _, r := range replicas {
+			if round < r.MaxInflight {
+				b.ready <- r
+				added = true
+			}
+		}
+		if !added {
+			break
+		}
+	}
+	b.live.Store(int64(tokens))
+
+	b.collector.Add(1)
+	go b.collect()
+	return b, nil
+}
+
+// Rank implements rank.Ranker. It runs on the handler goroutine: it queues
+// the request and waits for the sender goroutine to hand back its result.
+func (b *Batcher) Rank(ctx context.Context, req rank.Request) (rank.Response, error) {
+	select {
+	case <-b.stop:
+		return rank.Response{}, rank.ErrUnavailable
+	default:
+	}
+	if b.live.Load() == 0 {
+		b.stats.unavailable.Add(1)
+		return rank.Response{}, rank.ErrUnavailable
+	}
+	p := &pending{ctx: ctx, req: req, reply: make(chan outcome, 1)}
+
+	// Never block on a full queue: answering 503 now beats queueing work that
+	// can't start before its deadline.
+	select {
+	case b.queue <- p:
+	default:
+		b.stats.rejected.Add(1)
+		return rank.Response{}, rank.ErrOverloaded
+	}
+
+	select {
+	case o := <-p.reply:
+		return o.resp, o.err
+	case <-ctx.Done():
+		// The batch may still run; its result lands in the buffered reply
+		// channel and is dropped with p.
+		return rank.Response{}, ctx.Err()
+	}
+}
+
+// collect is the collector goroutine.
+func (b *Batcher) collect() {
+	defer b.collector.Done()
+	for {
+		// 1. Wait for at least one live request.
+		var first *pending
+		select {
+		case first = <-b.queue:
+		case <-b.stop:
+			return
+		}
+		if b.expired(first) {
+			continue
+		}
+
+		// 2. Wait for a free slot. While we wait, the queue keeps filling:
+		// that's what turns load into bigger batches.
+		r, ok := b.takeSlot()
+		if !ok {
+			first.reply <- outcome{err: rank.ErrUnavailable}
+			return
+		}
+
+		// 3. Take whatever else is already waiting, without waiting for more.
+		batch := make([]*pending, 0, r.MaxBatch)
+		if !b.expired(first) { // it may have run out of time waiting for the slot
+			batch = append(batch, first)
+		}
+	fill:
+		for len(batch) < r.MaxBatch {
+			select {
+			case p := <-b.queue:
+				if !b.expired(p) {
+					batch = append(batch, p)
+				}
+			default:
+				break fill
+			}
+		}
+
+		if len(batch) == 0 {
+			b.ready <- r // nothing left worth sending; give the slot back
+			continue
+		}
+		b.work.Add(1)
+		go b.send(r, batch)
+	}
+}
+
+// takeSlot waits for a slot token on a replica that is in rotation. A token
+// belonging to a replica already found unreachable is held back with the
+// rest of that replica's tokens instead of being used: otherwise a request
+// retried after a failure could land on the same dead replica again. It
+// returns false if the Batcher is closing.
+func (b *Batcher) takeSlot() (*replica, bool) {
+	for {
+		select {
+		case r := <-b.ready:
+			if !r.outOfRotation() {
+				return r, true
+			}
+			b.retire(r, nil)
+		case <-b.stop:
+			return nil, false
+		}
+	}
+}
+
+func (r *replica) outOfRotation() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.recovering
+}
+
+// expired answers p with its context's error if its time is up, so no
+// replica spends work on a request nobody is waiting for.
+func (b *Batcher) expired(p *pending) bool {
+	if err := p.ctx.Err(); err != nil {
+		b.stats.expired.Add(1)
+		p.reply <- outcome{err: err}
+		return true
+	}
+	return false
+}
+
+// send is a sender goroutine: one batch, one RPC, then every result goes to
+// the request at the same position.
+func (b *Batcher) send(r *replica, batch []*pending) {
+	defer b.work.Done()
+
+	queries := make([]retrieval.Query, len(batch))
+	// The call may run until the last request in the batch gives up; requests
+	// with earlier deadlines stop waiting on their own. It deliberately isn't
+	// tied to any one request's context, or the first to leave would cancel
+	// the batch for everyone else.
+	var latest time.Time
+	unbounded := false
+	for i, p := range batch {
+		queries[i] = retrieval.Query{RequestID: p.req.ID, Text: p.req.Query, K: p.req.K}
+		p.attempts++
+		if d, ok := p.ctx.Deadline(); !ok {
+			unbounded = true
+		} else if d.After(latest) {
+			latest = d
+		}
+	}
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if unbounded {
+		ctx, cancel = context.WithCancel(context.Background())
+	} else {
+		ctx, cancel = context.WithDeadline(context.Background(), latest)
+	}
+	defer cancel()
+
+	b.stats.batches.Add(1)
+	b.stats.queries.Add(int64(len(batch)))
+	results, _, err := r.Replica.RetrieveBatch(ctx, queries, false)
+
+	switch {
+	case err == nil:
+		for i, p := range batch {
+			res := results[i]
+			if res.Err != nil {
+				p.reply <- outcome{err: res.Err}
+				continue
+			}
+			p.reply <- outcome{resp: rank.Response{BundleVersion: r.bundle, Ads: res.Ads}}
+		}
+		b.ready <- r
+
+	case errors.Is(err, rank.ErrUnavailable), errors.Is(err, retrieval.ErrBundleChanged):
+		// The replica can't serve: hold its slot back, start probing it, and
+		// give the batch's requests another replica if they have time.
+		b.retire(r, err)
+		for _, p := range batch {
+			b.retry(p, err)
+		}
+
+	default:
+		// Deadline, a malformed response, or an error from Python. The
+		// replica is still reachable, so its slot goes back.
+		for _, p := range batch {
+			p.reply <- outcome{err: err}
+		}
+		b.ready <- r
+	}
+}
+
+// retry queues p again if it has attempts and time left, else fails it.
+func (b *Batcher) retry(p *pending, cause error) {
+	if p.attempts >= b.opts.MaxAttempts || p.ctx.Err() != nil || b.live.Load() == 0 {
+		p.reply <- outcome{err: cause}
+		return
+	}
+	select {
+	case b.queue <- p:
+		b.stats.retried.Add(1)
+	default:
+		p.reply <- outcome{err: cause}
+	}
+}
+
+// retire takes one of r's slot tokens out of rotation and makes sure a probe
+// goroutine is running to bring it back. cause is nil when the replica is
+// already known to be out and this is just another of its tokens.
+func (b *Batcher) retire(r *replica, cause error) {
+	b.live.Add(-1)
+	r.mu.Lock()
+	r.retired++
+	start := !r.recovering
+	r.recovering = true
+	r.mu.Unlock()
+
+	if start {
+		reason := "unknown"
+		if cause != nil {
+			reason = cause.Error()
+		}
+		b.log.Warn("replica out of rotation", "replica", r.Replica.Name(), "err", reason)
+		b.work.Add(1)
+		go b.probe(r)
+	}
+}
+
+// probe pings r with backoff until it answers, then puts its held-back slot
+// tokens back. It stops early if the Batcher is closed.
+func (b *Batcher) probe(r *replica) {
+	defer b.work.Done()
+	wait := b.opts.ProbeInterval
+	for {
+		select {
+		case <-time.After(wait):
+		case <-b.stop:
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), b.opts.ProbeTimeout)
+		err := r.Replica.Ping(ctx)
+		cancel()
+		if err == nil {
+			break
+		}
+		wait = min(wait*2, b.opts.ProbeMaxInterval)
+	}
+
+	r.mu.Lock()
+	n := r.retired
+	r.retired = 0
+	r.recovering = false
+	r.mu.Unlock()
+
+	for i := 0; i < n; i++ {
+		b.ready <- r
+	}
+	b.live.Add(int64(n))
+	b.log.Info("replica back in rotation", "replica", r.Replica.Name(), "slots", n)
+}
+
+// Close stops the collector, waits for batches in flight, and fails anything
+// still queued. Call it after the HTTP server has stopped taking requests.
+func (b *Batcher) Close() {
+	b.stopOnce.Do(func() {
+		close(b.stop)
+		b.collector.Wait()
+		b.work.Wait()
+		for {
+			select {
+			case p := <-b.queue:
+				p.reply <- outcome{err: rank.ErrUnavailable}
+			default:
+				return
+			}
+		}
+	})
+}
+
+// Stats is a snapshot of what the batcher has done since it started.
+type Stats struct {
+	Batches     int64 // RPCs sent
+	Queries     int64 // queries in those RPCs; Queries/Batches is the mean batch size
+	Retried     int64 // requests queued again after their replica failed
+	Expired     int64 // requests dropped before sending because their deadline had passed
+	Rejected    int64 // requests turned away because the queue was full
+	Unavailable int64 // requests turned away because no replica was in rotation
+}
+
+type counters struct {
+	batches, queries, retried, expired, rejected, unavailable atomic.Int64
+}
+
+func (b *Batcher) Stats() Stats {
+	return Stats{
+		Batches:     b.stats.batches.Load(),
+		Queries:     b.stats.queries.Load(),
+		Retried:     b.stats.retried.Load(),
+		Expired:     b.stats.expired.Load(),
+		Rejected:    b.stats.rejected.Load(),
+		Unavailable: b.stats.unavailable.Load(),
+	}
+}

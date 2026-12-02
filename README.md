@@ -84,10 +84,10 @@ retrieval replicas, which is why batching and replica routing live in Go.
 
 **Built:** data generation, validation + cleaning, embedding, atomic publishing, the Python gRPC
 retrieval service (HNSW + exact search, single and batched queries), the Go HTTP API
-(`POST /v1/rank`) with its config, and the Go gRPC client, currently sending one request per
-call.
-**In progress:** the batcher and replica router, tuning HNSW against
-measured recall, Redis, the ranking model, and zero-downtime hot reload.
+(`POST /v1/rank`) with its config, the Go gRPC client, and the batcher that groups concurrent
+requests and routes batches to healthy replicas.
+**In progress:** replicas announcing their capacity in `GetInfo`, tuning HNSW against measured
+recall, Redis, the ranking model, and zero-downtime hot reload.
 
 ## Tech stack
 
@@ -266,10 +266,9 @@ concurrent requests don't each try to use every core.
 ## The serving layer
 
 `serving/` is the Go request path. Every request runs in its own goroutine (from `net/http`) and
-goes through one `Ranker` interface. Today that's `retrieval.Unbatched`, which sends each request
-to the replicas in turn as a batch of one. The batcher will replace it without the handler
-changing, and `Unbatched` stays as the baseline to measure it against. `-fake` answers from
-made-up data without any replica.
+goes through one `Ranker` interface. By default that's the batcher (below). `-unbatched` swaps in
+`retrieval.Unbatched`, which sends each request to the replicas in turn as a batch of one: the
+baseline the batcher is measured against. `-fake` answers from made-up data without any replica.
 
 **`POST /v1/rank`** takes `{"query": "...", "k": 10}` and returns the ads with a `request_id`, the
 `bundle_version` they came from, and timings. Failures map to status codes: `400` bad input,
@@ -301,9 +300,60 @@ each replica to announce them in `GetInfo`, with the config as the fallback.
 
 Run end to end with two replicas, the server connected after 39 s (both indexes building),
 answered real queries in about 8–10 ms, and passed Python's token-limit rejection through as a
-`400`. With one replica killed, every other request got a `503` in under a millisecond, because
-`Unbatched` alternates replicas and doesn't retry. That's the case the router needs to handle by
-tracking replica health.
+`400`.
+
+**The batcher** (`internal/batch`) groups concurrent requests into one `RetrieveBatch` call and
+hands each result back to the request it belongs to:
+
+```
+handler goroutine (1 per request)   puts the request on the queue with its own reply channel,
+        |                           then waits for that channel or its deadline
+   queue (bounded)                  full -> 503 at once, never a blocked handler
+        |
+collector goroutine (1)             takes the first waiting request, then a slot token naming a
+        |                           replica with room, then whatever else is queued (up to that
+        |                           replica's max batch size)
+sender goroutine (1 per batch)      one RetrieveBatch call; results[i] -> batch[i]'s reply
+                                    channel; the slot token goes back
+```
+
+- **Batches grow with load, with no timer.** At light load a request finds a free slot and
+  travels alone. While every slot is busy the queue grows, and the next free slot takes all of
+  it. Under 1,000 concurrent requests in the tests, batches averaged about 15 (max 16).
+- **Slot tokens cap the work per replica.** Each replica has `max_inflight_batches` tokens in one
+  shared channel. A replica that answers faster returns its tokens sooner and so gets more
+  batches, which gives load-aware routing without counters or locks.
+- **Each reply channel has a buffer of one,** so a sender never blocks on a request whose handler
+  already gave up at its deadline. Requests whose deadline passed while queued are dropped
+  before sending, so no replica spends time on them.
+- **A dead replica is taken out of rotation.** When a batch finds a replica unreachable, that
+  replica's tokens are held back, including ones still in the pool, and the batch's requests are
+  queued again for another replica (two attempts per request). A probe brings the replica back
+  once it answers. If no replica is left, requests fail at once with `503` instead of waiting out
+  their deadline.
+- **Shutdown order:** the HTTP server drains first, then the batcher finishes the batches in
+  flight and fails anything still queued.
+
+**Measured** (two replicas on the M4 CPU, `max_inflight_batches` 2 and `max_batch_size` 32 each,
+100 ms deadline, closed-loop load with 64 concurrent clients):
+
+```
+                 ok/s    p50      p99      deadline misses
+one RPC/request     6    96 ms    210 ms   4,566 of 4,616
+batcher           861    51 ms    102 ms   1,292 of 8,179
+```
+
+Without batching the replicas fall behind and almost every request misses its deadline. With
+it, the same hardware serves about 140 times more. Killing one replica under load (16 clients)
+cost no failed requests: it left rotation after one failed batch, whose request was retried on
+the other replica, and it rejoined about a second after its restart finished. Before the fix
+below, it took gRPC much longer to notice.
+
+**Two more bugs found on the way.** A retried request could pick the dead replica's *other*
+token and use its last attempt there; a replica's tokens are now all held back once it's out.
+And gRPC backs off between reconnect attempts up to 120 s by default, so a replica restarting
+for ~50 s stayed unused long after it was back (health probes fail at once while the connection
+is backing off). The client caps that backoff at 1 s.
 
 **Why batching, measured** (all-MiniLM-L6-v2 on the M4, one torch thread):
 
@@ -391,7 +441,9 @@ make ground-truth   # exact top-10 + query vectors -> data/eval/ground_truth.jso
 make retrieval      # gRPC retrieval service on :50051 (PORT=... to change)
 make proto          # regenerate Python + Go gRPC code (pinned plugins); make proto-check verifies it
 make serve          # Go HTTP API on :8080; needs a replica running (make retrieval)
-                    # CONFIG=serving/config.example.json for a file, FAKE=1 for no replicas
+                    # CONFIG=serving/config.example.json for a file, FAKE=1 for no replicas;
+                    # go run ./cmd/server -unbatched for the one-RPC-per-request baseline
+cd serving && go run ./cmd/loadgen -c 64 -d 10s   # closed-loop load against /v1/rank
 
 make test        # Python fast suite, no model download
 make test-slow   # the tests that load the real model
@@ -427,10 +479,12 @@ adretrieval/v1/         generated Python code (committed; make proto-check keeps
 tests/                  pytest suite (fast + model-loading)
 serving/                Go module
   cmd/server/           wires config -> ranker -> HTTP server; graceful shutdown
+  cmd/loadgen/          closed-loop load generator for /v1/rank
   internal/config/      JSON config over defaults, strict validation
   internal/api/         POST /v1/rank, /healthz, /readyz; validation and error -> status mapping
   internal/rank/        the Ranker interface and the stand-in Fake
   internal/retrieval/   gRPC client per replica, startup checks, response checks; Unbatched
+  internal/batch/       batcher: queue, collector, slot tokens, reply channels, replica health
   gen/adretrieval/v1/   generated Go code (committed; make proto-check keeps it current)
 ```
 
