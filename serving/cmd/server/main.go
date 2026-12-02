@@ -2,8 +2,13 @@
 //
 //	go run ./cmd/server -config config.example.json
 //
-// Until the gRPC client exists it answers from rank.Fake, and says so in the
-// startup log and in every response's bundle_version ("fake").
+// At startup it connects to every Python retrieval replica in the config and
+// checks they all serve the same bundle and model, waiting up to
+// retrieval.startup_timeout for replicas that are still building their index.
+// It only reports ready once that has passed.
+//
+// Requests currently go one per RPC (retrieval.Unbatched) until the batcher
+// replaces it. -fake answers from made-up data without any replica.
 package main
 
 import (
@@ -21,6 +26,7 @@ import (
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/api"
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/config"
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/rank"
+	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/retrieval"
 )
 
 func main() {
@@ -32,6 +38,7 @@ func main() {
 
 func run() error {
 	configPath := flag.String("config", "", "path to a JSON config file (default: built-in local settings)")
+	fake := flag.Bool("fake", false, "answer from made-up data instead of the retrieval replicas")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -46,8 +53,33 @@ func run() error {
 		return fmt.Errorf("built-in config: %w", err)
 	}
 
-	ranker := rank.Fake{}
-	log.Warn("using the fake ranker: responses are made up, bundle_version is \"fake\"")
+	var ranker rank.Ranker
+	if *fake {
+		ranker = rank.Fake{}
+		log.Warn("using the fake ranker: responses are made up, bundle_version is \"fake\"")
+	} else {
+		log.Info("connecting to retrieval replicas", "replicas", len(cfg.Retrieval.Replicas),
+			"timeout", cfg.Retrieval.StartupTimeout.String())
+		dialCtx, cancel := context.WithTimeout(context.Background(), cfg.Retrieval.StartupTimeout.Std())
+		clients, err := retrieval.DialAll(dialCtx, cfg.Retrieval.Replicas)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("retrieval replicas: %w", err)
+		}
+		defer func() {
+			for _, c := range clients {
+				c.Close()
+			}
+		}()
+		for _, c := range clients {
+			info := c.Info()
+			log.Info("replica ready", "replica", c.Name(), "bundle_version", info.BundleVersion,
+				"model", info.ModelName, "ads", info.AdCount, "max_batch_size", info.MaxBatchSize)
+		}
+		if ranker, err = retrieval.NewUnbatched(clients); err != nil {
+			return err
+		}
+	}
 
 	srv := api.New(ranker, cfg.Request, log)
 	httpServer := &http.Server{

@@ -83,9 +83,10 @@ ranking in parallel. On a cache miss, though, throughput is capped by the model'
 retrieval replicas, which is why batching and replica routing live in Go.
 
 **Built:** data generation, validation + cleaning, embedding, atomic publishing, the Python gRPC
-retrieval service (HNSW + exact search, single and batched queries), and the Go HTTP API
-(`POST /v1/rank`) with its config, currently answering from a stand-in ranker.
-**In progress:** the Go gRPC client, the batcher and replica router, tuning HNSW against
+retrieval service (HNSW + exact search, single and batched queries), the Go HTTP API
+(`POST /v1/rank`) with its config, and the Go gRPC client, currently sending one request per
+call.
+**In progress:** the batcher and replica router, tuning HNSW against
 measured recall, Redis, the ranking model, and zero-downtime hot reload.
 
 ## Tech stack
@@ -96,7 +97,7 @@ measured recall, Redis, the ranking model, and zero-downtime hot reload.
 | Embeddings | **sentence-transformers** 6.0.1 (`all-MiniLM-L6-v2`), **PyTorch** 2.14, **NumPy** 2.4 | Small, fast 384-dim model; runs on Apple Silicon GPU (MPS) |
 | Validation | Python standard library only | The rules stay visible instead of declared in a schema library |
 | Retrieval | **hnswlib** (HNSW), served from Python over **gRPC** (`grpcio`) | C++ core that releases the GIL, and no OpenMP (see below); lives next to the model that embeds queries |
-| Serving | **Go** (standard library HTTP, `log/slog`) | Cheap concurrency, deadlines and predictable latency on the request path |
+| Serving | **Go** 1.26 (standard library HTTP, `log/slog`, `grpc-go`) | Cheap concurrency, deadlines and predictable latency on the request path |
 | Service contract | **gRPC + protobuf** | One versioned `.proto` with generated code in both languages, plus per-call deadlines |
 | Feature store / cache | **Redis** | Per-ad features and hot query results |
 | Data format | JSONL + raw little-endian `float32` + a JSON manifest | Streamable, appendable, and loadable in one pass |
@@ -265,8 +266,10 @@ concurrent requests don't each try to use every core.
 ## The serving layer
 
 `serving/` is the Go request path. Every request runs in its own goroutine (from `net/http`) and
-goes through one `Ranker` interface, so the batcher and gRPC client can replace today's stand-in
-without the handler changing.
+goes through one `Ranker` interface. Today that's `retrieval.Unbatched`, which sends each request
+to the replicas in turn as a batch of one. The batcher will replace it without the handler
+changing, and `Unbatched` stays as the baseline to measure it against. `-fake` answers from
+made-up data without any replica.
 
 **`POST /v1/rank`** takes `{"query": "...", "k": 10}` and returns the ads with a `request_id`, the
 `bundle_version` they came from, and timings. Failures map to status codes: `400` bad input,
@@ -281,6 +284,26 @@ strings like `"100ms"`, unknown keys stop the server instead of being ignored, a
 is reported at once. Each retrieval replica has its own `max_inflight_batches` (how many batches
 Go may have outstanding on it) and `max_batch_size`. They're set by hand for now; the plan is for
 each replica to announce them in `GetInfo`, with the config as the fallback.
+
+**The gRPC client** (`internal/retrieval`) holds one connection per replica.
+
+- **Startup checks.** Go connects to every replica in parallel, waiting up to
+  `retrieval.startup_timeout` (default 90 s) because a replica only opens its port after
+  building its index. It refuses to start if replicas disagree on bundle or model, or if the
+  config wants bigger batches than a replica's `max_batch_size`. It reports ready only after
+  that.
+- **Every response is checked before use.** There must be one result per query, each in the
+  right position with the right `request_id`, from the bundle the replica started with.
+  Otherwise the whole batch fails, rather than risk handing one user another user's ads.
+- **Errors are translated for the API.** Python's per-query rejections (such as over the token
+  limit) become a `400` for that request only. An unreachable replica fails fast with a `503`
+  instead of waiting out the deadline. A deadline becomes `504`.
+
+Run end to end with two replicas, the server connected after 39 s (both indexes building),
+answered real queries in about 8–10 ms, and passed Python's token-limit rejection through as a
+`400`. With one replica killed, every other request got a `503` in under a millisecond, because
+`Unbatched` alternates replicas and doesn't retry. That's the case the router needs to handle by
+tracking replica health.
 
 **Why batching, measured** (all-MiniLM-L6-v2 on the M4, one torch thread):
 
@@ -366,8 +389,9 @@ uv run python -m ingestion.publish                      # gate: fails on stale o
 uv run python scripts/probe_embeddings.py               # brute-force sanity search
 make ground-truth   # exact top-10 + query vectors -> data/eval/ground_truth.json
 make retrieval      # gRPC retrieval service on :50051 (PORT=... to change)
-make proto          # regenerate gRPC code after editing the .proto; make proto-check verifies it
-make serve          # Go HTTP API on :8080 (CONFIG=serving/config.example.json to use a file)
+make proto          # regenerate Python + Go gRPC code (pinned plugins); make proto-check verifies it
+make serve          # Go HTTP API on :8080; needs a replica running (make retrieval)
+                    # CONFIG=serving/config.example.json for a file, FAKE=1 for no replicas
 
 make test        # Python fast suite, no model download
 make test-slow   # the tests that load the real model
@@ -401,11 +425,13 @@ retrieval/
 proto/adretrieval/v1/retrieval.proto   the gRPC contract
 adretrieval/v1/         generated Python code (committed; make proto-check keeps it current)
 tests/                  pytest suite (fast + model-loading)
-serving/                Go module, standard library only
+serving/                Go module
   cmd/server/           wires config -> ranker -> HTTP server; graceful shutdown
   internal/config/      JSON config over defaults, strict validation
   internal/api/         POST /v1/rank, /healthz, /readyz; validation and error -> status mapping
   internal/rank/        the Ranker interface and the stand-in Fake
+  internal/retrieval/   gRPC client per replica, startup checks, response checks; Unbatched
+  gen/adretrieval/v1/   generated Go code (committed; make proto-check keeps it current)
 ```
 
 The two services share one repository but no code, and their interface is the gRPC contract:

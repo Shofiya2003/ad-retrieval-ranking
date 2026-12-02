@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -156,7 +157,9 @@ func TestRankerErrorsMapToStatusCodes(t *testing.T) {
 	}{
 		{"overloaded", rank.ErrOverloaded, 503, "overloaded"},
 		{"wrapped overloaded", errors.Join(errors.New("queue full"), rank.ErrOverloaded), 503, "overloaded"},
+		{"unavailable", fmt.Errorf("replica py-1: %w", rank.ErrUnavailable), 503, "unavailable"},
 		{"deadline", context.DeadlineExceeded, 504, "deadline_exceeded"},
+		{"wrapped deadline", fmt.Errorf("replica py-1: %w", context.DeadlineExceeded), 504, "deadline_exceeded"},
 		{"invalid query", &rank.InvalidQueryError{Reason: "query exceeds the token limit"}, 400, "invalid_request"},
 		{"anything else", errors.New("replica py-1: connection refused"), 500, "internal"},
 	}

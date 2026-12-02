@@ -15,3 +15,6 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 *.egg-info/
+
+# Go tools installed by `make proto-tools`
+serving/bin/
