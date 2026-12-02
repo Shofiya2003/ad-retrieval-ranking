@@ -8,12 +8,13 @@ It's built the way production ad stacks are split:
 
 - **An offline ingestion pipeline (Python)** validates and cleans raw ad data, turns every ad
   into a semantic embedding, and publishes a versioned, checksummed bundle.
-- **A retrieval service (Python)** owns everything that touches vectors: it loads the bundle,
-  embeds each query with the same pinned model, and searches an approximate nearest-neighbour
-  index (hnswlib HNSW).
+- **A retrieval service (Python)** is the whole retrieval engine: it loads the bundle, embeds
+  each query with the same pinned model, and searches an approximate nearest-neighbour index
+  (hnswlib HNSW). It runs as several replicas.
 - **An online serving layer (Go)** handles the request path: concurrency, deadlines and
-  backpressure, Redis as both the feature store and the cache, and ranking. It calls the
-  retrieval service over **gRPC** and never handles a vector itself.
+  backpressure, batching requests for the retrieval replicas, Redis as both the feature store
+  and the cache, and ranking. It calls the retrieval service over **gRPC** and never touches a
+  vector or the model itself.
 
 The goal isn't scale for its own sake. It's to make the decisions a real ad system depends on
 explicit, tested and measured: what counts as bad data, how vectors are produced and shipped,
@@ -26,9 +27,10 @@ becomes approximate.
 sequenceDiagram
     autonumber
     actor C as Client
-    participant API as Go server<br/>POST /rank
+    participant API as Go server<br/>POST /v1/rank
     participant R as Redis
-    participant RS as Retrieval service<br/>(Python: MiniLM + hnswlib HNSW)
+    participant B as Batcher (Go)
+    participant RS as Retrieval replicas ×N<br/>(Python: MiniLM + hnswlib HNSW)
     participant RK as Ranker
 
     C->>API: query "how do I lower my tax bill", k = 10
@@ -36,9 +38,12 @@ sequenceDiagram
     alt cache hit
         R-->>API: ranked ads
     else cache miss
-        API->>RS: gRPC Retrieve(query, k)
-        Note right of RS: embed query, then HNSW search<br/>over in-memory ad vectors
-        RS-->>API: (ad_id, score) candidates + bundle_version
+        API->>B: (query, k, reply channel)
+        Note over B: groups waiting requests into one batch<br/>and picks a replica with a free slot
+        B->>RS: gRPC RetrieveBatch([q1 … qn])
+        Note right of RS: embed the batch, then one batched<br/>HNSW search over in-memory ad vectors
+        RS-->>B: results[i] for queries[i] + bundle_version
+        B-->>API: this request's (ad_id, score) candidates
         API->>R: fetch features for candidates
         R-->>API: bid, category, advertiser features
         API->>RK: candidates + features
@@ -50,17 +55,23 @@ sequenceDiagram
     Note over API,RS: Ads are never embedded per request. Their vectors were computed offline<br/>and loaded at startup from a verified bundle. Both services must agree on the bundle version.
 ```
 
-1. **One gRPC call does all the vector work.** The retrieval service embeds the query with the
-   same pinned model that embedded the ads offline, then searches all 44,200 ad vectors with an
-   HNSW index and returns `(ad_id, score)` pairs. Go sends text and gets back IDs, so no vectors
+1. **Python does all the vector work.** A retrieval replica embeds the queries with the same
+   pinned model that embedded the ads offline, then searches all 44,200 ad vectors with an HNSW
+   index and returns `(ad_id, score)` pairs. Go sends text and gets back IDs, so no vectors
    cross the wire.
-2. **The two services must agree on the data.** Go compares the model and bundle version that
+2. **Go batches requests across users.** Concurrent requests are grouped into one
+   `RetrieveBatch` call, because the model embeds a batch far more cheaply per query than one
+   query at a time (measured below). A batch goes out as soon as a replica has a free slot, so
+   at light load a request travels alone with no added wait, and under load the queue turns
+   into bigger batches. Each result comes back by position (`results[i]` answers `queries[i]`)
+   to its request's own reply channel, with the echoed request id as a check.
+3. **The two services must agree on the data.** Go compares the model and bundle version that
    `GetInfo` reports with what it expects, and checks `bundle_version` on every response.
    Otherwise an `ad_id` could point at the wrong ad.
-3. **Ranking answers "which relevant ad should win?"** Candidates are scored on relevance plus
+4. **Ranking answers "which relevant ad should win?"** Candidates are scored on relevance plus
    explicit signals such as bid and category from the feature store, which is why bid and
    category are kept out of the vectors.
-4. **Redis sits on both sides of the work.** It caches the final result for repeated queries
+5. **Redis sits on both sides of the work.** It caches the final result for repeated queries
    and stores the per-ad features the ranker needs.
 
 Everything on the request path reads from memory or Redis, apart from embedding the one short
@@ -68,13 +79,15 @@ query. The expensive step, embedding the ad corpus, happens offline in the Pytho
 which publishes a versioned bundle that the retrieval service loads at startup.
 
 Go's concurrency lets the serving layer hold many requests in flight and fan out to Redis and
-ranking in parallel. On a cache miss, though, throughput is capped by the retrieval service, so
-that ceiling is measured with a load generator rather than assumed.
+ranking in parallel. On a cache miss, though, throughput is capped by the model's compute in the
+retrieval replicas, which is why batching and replica routing live in Go.
 
-**Built:** data generation, validation + cleaning, embedding, atomic publishing, and the Python
-gRPC retrieval service (HNSW + exact search).
-**In progress:** tuning HNSW against measured recall, the Go gRPC client, Redis, the ranking
-model, the `/rank` HTTP API, and zero-downtime hot reload.
+**Built:** data generation, validation + cleaning, embedding, atomic publishing, the Python gRPC
+retrieval service (HNSW + exact search), and the Go HTTP API (`POST /v1/rank`) with its config,
+currently answering from a stand-in ranker.
+**In progress:** the batched `RetrieveBatch` contract, the Go gRPC client, the batcher and
+replica router, tuning HNSW against measured recall, Redis, the ranking model, and
+zero-downtime hot reload.
 
 ## Tech stack
 
@@ -84,11 +97,11 @@ model, the `/rank` HTTP API, and zero-downtime hot reload.
 | Embeddings | **sentence-transformers** 6.0.1 (`all-MiniLM-L6-v2`), **PyTorch** 2.14, **NumPy** 2.4 | Small, fast 384-dim model; runs on Apple Silicon GPU (MPS) |
 | Validation | Python standard library only | The rules stay visible instead of declared in a schema library |
 | Retrieval | **hnswlib** (HNSW), served from Python over **gRPC** (`grpcio`) | C++ core that releases the GIL, and no OpenMP (see below); lives next to the model that embeds queries |
-| Serving | **Go** | Cheap concurrency, deadlines and predictable latency on the request path |
+| Serving | **Go** (standard library HTTP, `log/slog`) | Cheap concurrency, deadlines and predictable latency on the request path |
 | Service contract | **gRPC + protobuf** | One versioned `.proto` with generated code in both languages, plus per-call deadlines |
 | Feature store / cache | **Redis** | Per-ad features and hot query results |
 | Data format | JSONL + raw little-endian `float32` + a JSON manifest | Streamable, appendable, and loadable in one pass |
-| Testing | **pytest** (189 fast + 8 model-loading) | Fast suite runs without downloading the model |
+| Testing | **pytest** (189 fast + 8 model-loading), Go `testing` with the race detector | Fast suite runs without downloading the model |
 | Orchestration | **Make** | Every stage is a gate; a failure stops the pipeline |
 
 ## The data
@@ -228,6 +241,43 @@ concurrent requests don't each try to use every core.
   serving an older bundle, bind the same port and silently share its traffic. It's turned off,
   so a second bind fails loudly.
 
+## The serving layer
+
+`serving/` is the Go request path. Every request runs in its own goroutine (from `net/http`) and
+goes through one `Ranker` interface, so the batcher and gRPC client can replace today's stand-in
+without the handler changing.
+
+**`POST /v1/rank`** takes `{"query": "...", "k": 10}` and returns the ads with a `request_id`, the
+`bundle_version` they came from, and timings. Failures map to status codes: `400` bad input,
+`413` body too large, `415` wrong content type, `503` at capacity, `504` deadline passed, `499`
+client went away, `500` anything else (the detail is logged, not returned). A caller's
+`X-Request-ID` is kept if it's short and safe, so one id follows a request across services.
+`/healthz` and `/readyz` support shutdown: the server reports not-ready first, then lets in-flight
+requests finish.
+
+**Config** is a JSON file over built-in defaults (`serving/config.example.json`). Durations are
+strings like `"100ms"`, unknown keys stop the server instead of being ignored, and every problem
+is reported at once. Each retrieval replica has its own `max_inflight_batches` (how many batches
+Go may have outstanding on it) and `max_batch_size`. They're set by hand for now; the plan is for
+each replica to announce them in `GetInfo`, with the config as the fallback.
+
+**Why batching, measured** (all-MiniLM-L6-v2 on the M4, one torch thread):
+
+```
+batch size     1      8     16     32     64
+CPU ms/batch  4.3    6.0    8.6   14.9   26.6     ~230 -> ~2,150 queries/s at batch 32
+MPS ms/batch  5.2    5.2    5.8    7.4   10.9     ~190 -> ~5,860 queries/s at batch 64
+```
+
+A batch of 16 costs twice a single query but serves 16. Adding Python processes helps far less:
+4 CPU processes reached only ~3,100 queries/s in total, because they share the same matrix
+hardware. Capacity comes from batching first, then from more machines, not from more threads.
+
+**Two bugs the Go tests caught.** `encoding/json` silently replaces invalid UTF-8 with U+FFFD, so
+the handler checks the raw body before decoding. And it decodes array elements on top of the
+existing slice without zeroing them, so a replica in the config file could silently inherit the
+default replica's settings; replicas are now decoded into an empty list.
+
 ## Key design decisions
 
 **Clean first, then validate.** A headline of `"   "` isn't empty until it's trimmed, and
@@ -296,9 +346,11 @@ uv run python scripts/probe_embeddings.py               # brute-force sanity sea
 make ground-truth   # exact top-10 + query vectors -> data/eval/ground_truth.json
 make retrieval      # gRPC retrieval service on :50051 (PORT=... to change)
 make proto          # regenerate gRPC code after editing the .proto; make proto-check verifies it
+make serve          # Go HTTP API on :8080 (CONFIG=serving/config.example.json to use a file)
 
 make test        # Python fast suite, no model download
 make test-slow   # the tests that load the real model
+make go-test     # Go vet + tests with the race detector
 ```
 
 Tests that need real data skip on a fresh clone because `data/` is gitignored.
@@ -328,7 +380,11 @@ retrieval/
 proto/adretrieval/v1/retrieval.proto   the gRPC contract
 adretrieval/v1/         generated Python code (committed; make proto-check keeps it current)
 tests/                  pytest suite (fast + model-loading)
-serving/                Go module for the request-path layer (not built yet)
+serving/                Go module, standard library only
+  cmd/server/           wires config -> ranker -> HTTP server; graceful shutdown
+  internal/config/      JSON config over defaults, strict validation
+  internal/api/         POST /v1/rank, /healthz, /readyz; validation and error -> status mapping
+  internal/rank/        the Ranker interface and the stand-in Fake
 ```
 
 The two services share one repository but no code, and their interface is the gRPC contract:
