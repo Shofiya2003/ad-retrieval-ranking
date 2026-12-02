@@ -7,8 +7,10 @@
 // retrieval.startup_timeout for replicas that are still building their index.
 // It only reports ready once that has passed.
 //
-// Requests currently go one per RPC (retrieval.Unbatched) until the batcher
-// replaces it. -fake answers from made-up data without any replica.
+// Requests go through the batcher, which groups concurrent requests into one
+// RetrieveBatch call per free replica slot. -unbatched sends one RPC per
+// request instead (the baseline to compare against), and -fake answers from
+// made-up data without any replica.
 package main
 
 import (
@@ -24,6 +26,7 @@ import (
 	"syscall"
 
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/api"
+	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/batch"
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/config"
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/rank"
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/retrieval"
@@ -39,6 +42,7 @@ func main() {
 func run() error {
 	configPath := flag.String("config", "", "path to a JSON config file (default: built-in local settings)")
 	fake := flag.Bool("fake", false, "answer from made-up data instead of the retrieval replicas")
+	unbatched := flag.Bool("unbatched", false, "send one RPC per request instead of batching (baseline)")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -76,8 +80,33 @@ func run() error {
 			log.Info("replica ready", "replica", c.Name(), "bundle_version", info.BundleVersion,
 				"model", info.ModelName, "ads", info.AdCount, "max_batch_size", info.MaxBatchSize)
 		}
-		if ranker, err = retrieval.NewUnbatched(clients); err != nil {
-			return err
+		if *unbatched {
+			log.Warn("batching is off: one RPC per request")
+			if ranker, err = retrieval.NewUnbatched(clients); err != nil {
+				return err
+			}
+		} else {
+			// DialAll returns clients in config order, so clients[i] is
+			// cfg.Retrieval.Replicas[i].
+			backends := make([]batch.Backend, len(clients))
+			for i, c := range clients {
+				rep := cfg.Retrieval.Replicas[i]
+				backends[i] = batch.Backend{Replica: c, MaxInflight: rep.MaxInflightBatches, MaxBatch: rep.MaxBatchSize}
+			}
+			batcher, err := batch.New(backends, batch.DefaultOptions(cfg.Retrieval.QueueSize), log)
+			if err != nil {
+				return err
+			}
+			// Deferred after the clients' Close, so it runs before it: the
+			// batcher finishes its in-flight batches while the connections
+			// are still open. It runs after the HTTP server has drained.
+			defer func() {
+				batcher.Close()
+				s := batcher.Stats()
+				log.Info("batcher stopped", "batches", s.Batches, "queries", s.Queries,
+					"retried", s.Retried, "expired", s.Expired, "rejected", s.Rejected, "unavailable", s.Unavailable)
+			}()
+			ranker = batcher
 		}
 	}
 

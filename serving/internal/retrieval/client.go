@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
@@ -72,11 +73,29 @@ type Client struct {
 	info Info
 }
 
+// reconnect caps how long gRPC waits between attempts to reach a replica
+// whose connection failed. gRPC's default backoff grows to 120s, so after a
+// minute-long outage (a restart rebuilding its index takes ~45s) a replica
+// that was back could go unnoticed for another minute or more: calls fail at
+// once while the connection is backing off, health probes included. With a
+// 1s cap, a recovered replica is found within about a second.
+var reconnect = grpc.ConnectParams{
+	Backoff: backoff.Config{
+		BaseDelay:  100 * time.Millisecond,
+		Multiplier: 1.6,
+		Jitter:     0.2,
+		MaxDelay:   time.Second,
+	},
+	MinConnectTimeout: 2 * time.Second,
+}
+
 // Dial connects to one replica and checks it can serve this config. It waits
 // (until ctx ends) for the replica to come up, because a replica only opens
 // its port once its index is built.
 func Dial(ctx context.Context, rep config.Replica) (*Client, error) {
-	conn, err := grpc.NewClient(rep.Addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(rep.Addr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithConnectParams(reconnect))
 	if err != nil {
 		return nil, fmt.Errorf("replica %s (%s): %w", rep.Name, rep.Addr, err)
 	}
@@ -115,6 +134,21 @@ func Dial(ctx context.Context, rep config.Replica) (*Client, error) {
 func (c *Client) Name() string { return c.name }
 func (c *Client) Info() Info   { return c.info }
 func (c *Client) Close() error { return c.conn.Close() }
+
+// Ping asks the replica for GetInfo without waiting for a connection, and
+// checks it still serves the bundle it started with. It's how a replica that
+// was taken out of rotation is found to be healthy again.
+func (c *Client) Ping(ctx context.Context) error {
+	resp, err := c.stub.GetInfo(ctx, &retrievalv1.GetInfoRequest{})
+	if err != nil {
+		return c.translate(ctx, err)
+	}
+	if got := resp.GetBundleVersion(); got != c.info.BundleVersion {
+		return fmt.Errorf("replica %s: %w: started with %s, now serves %s",
+			c.name, ErrBundleChanged, c.info.BundleVersion, got)
+	}
+	return nil
+}
 
 // RetrieveBatch sends one batch and returns one Result per query, in the
 // same order. An error means the whole batch failed and no result may be

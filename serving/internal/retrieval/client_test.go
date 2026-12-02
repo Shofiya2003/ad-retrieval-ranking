@@ -321,6 +321,59 @@ func TestADeadReplicaFailsFastNotAtTheDeadline(t *testing.T) {
 	}
 }
 
+// A replica restarting takes ~45s to rebuild its index. gRPC's default
+// reconnect backoff would, by then, wait tens of seconds before trying again,
+// so the replica would stay unused long after it was back.
+func TestAReplicaBackAfterALongOutageIsFoundQuickly(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits out a multi-second outage")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	srv := grpc.NewServer()
+	retrievalv1.RegisterRetrievalServiceServer(srv, newFakeReplica())
+	go srv.Serve(ln)
+	c := dial(t, config.Replica{Name: "py-1", Addr: addr, MaxInflightBatches: 1, MaxBatchSize: 8})
+	srv.Stop()
+
+	// Keep failing for a while, as a health probe would, so gRPC's backoff
+	// grows: with the default it would be several seconds by the end.
+	outage := time.Now().Add(6 * time.Second)
+	for time.Now().Before(outage) {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		c.Ping(ctx)
+		cancel()
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	ln, err = net.Listen("tcp", addr)
+	if err != nil {
+		t.Skipf("port %s was taken during the outage: %v", addr, err)
+	}
+	srv = grpc.NewServer()
+	retrievalv1.RegisterRetrievalServiceServer(srv, newFakeReplica())
+	go srv.Serve(ln)
+	defer srv.Stop()
+	back := time.Now()
+
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		err := c.Ping(ctx)
+		cancel()
+		if err == nil {
+			break
+		}
+		if time.Since(back) > 2*time.Second {
+			t.Fatalf("replica back for %s and still unreachable: %v", time.Since(back).Round(time.Millisecond), err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Logf("found again %s after it came back", time.Since(back).Round(time.Millisecond))
+}
+
 func TestDialAllRequiresReplicasToAgree(t *testing.T) {
 	a, b := newFakeReplica(), newFakeReplica()
 	b.info.BundleVersion = "bundle-OLD"
