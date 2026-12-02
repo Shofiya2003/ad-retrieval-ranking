@@ -28,16 +28,18 @@ class Hit(_message.Message):
     def __init__(self, ad_id: _Optional[str] = ..., row: _Optional[int] = ..., score: _Optional[float] = ...) -> None: ...
 
 class RetrieveResponse(_message.Message):
-    __slots__ = ("hits", "bundle_version", "embed_us", "search_us")
+    __slots__ = ("hits", "bundle_version", "embed_us", "search_us", "total_us")
     HITS_FIELD_NUMBER: _ClassVar[int]
     BUNDLE_VERSION_FIELD_NUMBER: _ClassVar[int]
     EMBED_US_FIELD_NUMBER: _ClassVar[int]
     SEARCH_US_FIELD_NUMBER: _ClassVar[int]
+    TOTAL_US_FIELD_NUMBER: _ClassVar[int]
     hits: _containers.RepeatedCompositeFieldContainer[Hit]
     bundle_version: str
     embed_us: int
     search_us: int
-    def __init__(self, hits: _Optional[_Iterable[_Union[Hit, _Mapping]]] = ..., bundle_version: _Optional[str] = ..., embed_us: _Optional[int] = ..., search_us: _Optional[int] = ...) -> None: ...
+    total_us: int
+    def __init__(self, hits: _Optional[_Iterable[_Union[Hit, _Mapping]]] = ..., bundle_version: _Optional[str] = ..., embed_us: _Optional[int] = ..., search_us: _Optional[int] = ..., total_us: _Optional[int] = ...) -> None: ...
 
 class RetrieveBatchRequest(_message.Message):
     __slots__ = ("queries", "exact")
@@ -58,16 +60,18 @@ class BatchQuery(_message.Message):
     def __init__(self, request_id: _Optional[str] = ..., query: _Optional[str] = ..., k: _Optional[int] = ...) -> None: ...
 
 class RetrieveBatchResponse(_message.Message):
-    __slots__ = ("results", "bundle_version", "embed_us", "search_us")
+    __slots__ = ("results", "bundle_version", "embed_us", "search_us", "total_us")
     RESULTS_FIELD_NUMBER: _ClassVar[int]
     BUNDLE_VERSION_FIELD_NUMBER: _ClassVar[int]
     EMBED_US_FIELD_NUMBER: _ClassVar[int]
     SEARCH_US_FIELD_NUMBER: _ClassVar[int]
+    TOTAL_US_FIELD_NUMBER: _ClassVar[int]
     results: _containers.RepeatedCompositeFieldContainer[QueryResult]
     bundle_version: str
     embed_us: int
     search_us: int
-    def __init__(self, results: _Optional[_Iterable[_Union[QueryResult, _Mapping]]] = ..., bundle_version: _Optional[str] = ..., embed_us: _Optional[int] = ..., search_us: _Optional[int] = ...) -> None: ...
+    total_us: int
+    def __init__(self, results: _Optional[_Iterable[_Union[QueryResult, _Mapping]]] = ..., bundle_version: _Optional[str] = ..., embed_us: _Optional[int] = ..., search_us: _Optional[int] = ..., total_us: _Optional[int] = ...) -> None: ...
 
 class QueryResult(_message.Message):
     __slots__ = ("request_id", "hits", "error")

@@ -68,6 +68,9 @@ type Options struct {
 	ProbeInterval    time.Duration
 	ProbeMaxInterval time.Duration
 	ProbeTimeout     time.Duration
+	// TimingSamples is how many recent requests per outcome the timing
+	// report keeps.
+	TimingSamples int
 }
 
 func DefaultOptions(queueSize int) Options {
@@ -77,6 +80,7 @@ func DefaultOptions(queueSize int) Options {
 		ProbeInterval:    100 * time.Millisecond,
 		ProbeMaxInterval: 2 * time.Second,
 		ProbeTimeout:     500 * time.Millisecond,
+		TimingSamples:    100_000,
 	}
 }
 
@@ -84,6 +88,7 @@ func DefaultOptions(queueSize int) Options {
 type pending struct {
 	ctx      context.Context // the request's own: carries its deadline
 	req      rank.Request
+	enqueued time.Time
 	reply    chan outcome // buffered(1): a sender never blocks on a request that gave up
 	attempts int          // replicas tried so far; only touched by whoever holds p
 }
@@ -120,7 +125,8 @@ type Batcher struct {
 	collector sync.WaitGroup // the collector goroutine
 	work      sync.WaitGroup // senders and probes
 
-	stats counters
+	stats   counters
+	timings *recorder
 }
 
 // New starts the collector. Callers must Close the Batcher when done.
@@ -129,7 +135,7 @@ func New(backends []Backend, opts Options, log *slog.Logger) (*Batcher, error) {
 		return nil, errors.New("batch: no replicas")
 	}
 	if opts.QueueSize < 1 || opts.MaxAttempts < 1 || opts.ProbeInterval <= 0 ||
-		opts.ProbeMaxInterval < opts.ProbeInterval || opts.ProbeTimeout <= 0 {
+		opts.ProbeMaxInterval < opts.ProbeInterval || opts.ProbeTimeout <= 0 || opts.TimingSamples < 1 {
 		return nil, fmt.Errorf("batch: invalid options %+v", opts)
 	}
 
@@ -150,6 +156,7 @@ func New(backends []Backend, opts Options, log *slog.Logger) (*Batcher, error) {
 		queue:    make(chan *pending, opts.QueueSize),
 		ready:    make(chan *replica, tokens),
 		stop:     make(chan struct{}),
+		timings:  newRecorder(opts.TimingSamples),
 	}
 	// Interleave tokens across replicas so the first batches spread out
 	// instead of filling one replica's slots before touching the next.
@@ -184,7 +191,7 @@ func (b *Batcher) Rank(ctx context.Context, req rank.Request) (rank.Response, er
 		b.stats.unavailable.Add(1)
 		return rank.Response{}, rank.ErrUnavailable
 	}
-	p := &pending{ctx: ctx, req: req, reply: make(chan outcome, 1)}
+	p := &pending{ctx: ctx, req: req, enqueued: time.Now(), reply: make(chan outcome, 1)}
 
 	// Never block on a full queue: answering 503 now beats queueing work that
 	// can't start before its deadline.
@@ -284,10 +291,42 @@ func (r *replica) outOfRotation() bool {
 func (b *Batcher) expired(p *pending) bool {
 	if err := p.ctx.Err(); err != nil {
 		b.stats.expired.Add(1)
-		p.reply <- outcome{err: err}
+		b.finish(p, outcome{err: err}, Expired, rank.Timing{})
 		return true
 	}
 	return false
+}
+
+// pastDeadline reports whether ctx is done or its deadline has passed. The
+// clock check matters: a batch's call times out at the same instant as its
+// last request's deadline, and the two timers fire independently, so the
+// request's own context can still look alive for a moment after the call
+// has already failed because of that very deadline.
+func pastDeadline(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	d, ok := ctx.Deadline()
+	return ok && !time.Now().Before(d)
+}
+
+// finish hands p its outcome and records where its time went. Every path
+// that answers a request after it was queued goes through here, so no
+// outcome is missing from the timing report. A request that was answered
+// after its deadline is recorded as Late whatever the outcome: its handler
+// had already returned a 504.
+func (b *Batcher) finish(p *pending, o outcome, kind Outcome, t rank.Timing) {
+	total := time.Since(p.enqueued)
+	if kind == Expired {
+		t.Queue = total // never sent: all of its time was spent queued
+	} else if pastDeadline(p.ctx) {
+		kind = Late
+	}
+	b.timings.record(kind, sample{Timing: t, Total: total})
+	if o.err == nil {
+		o.resp.Timing = &t
+	}
+	p.reply <- o
 }
 
 // send is a sender goroutine: one batch, one RPC, then every result goes to
@@ -322,17 +361,29 @@ func (b *Batcher) send(r *replica, batch []*pending) {
 
 	b.stats.batches.Add(1)
 	b.stats.queries.Add(int64(len(batch)))
-	results, _, err := r.Replica.RetrieveBatch(ctx, queries, false)
+	sent := time.Now()
+	results, stats, err := r.Replica.RetrieveBatch(ctx, queries, false)
+	rpc := time.Since(sent)
+
+	// Each request's timing: its own queue wait, and the batch's RPC, which
+	// it shared with every other request in the batch.
+	timing := func(p *pending) rank.Timing {
+		return rank.Timing{
+			Queue: sent.Sub(p.enqueued), RPC: rpc,
+			Python: stats.Total, Embed: stats.Embed, Search: stats.Search,
+			BatchSize: len(batch),
+		}
+	}
 
 	switch {
 	case err == nil:
 		for i, p := range batch {
 			res := results[i]
 			if res.Err != nil {
-				p.reply <- outcome{err: res.Err}
+				b.finish(p, outcome{err: res.Err}, Rejected, timing(p))
 				continue
 			}
-			p.reply <- outcome{resp: rank.Response{BundleVersion: r.bundle, Ads: res.Ads}}
+			b.finish(p, outcome{resp: rank.Response{BundleVersion: r.bundle, Ads: res.Ads}}, OK, timing(p))
 		}
 		b.ready <- r
 
@@ -341,30 +392,32 @@ func (b *Batcher) send(r *replica, batch []*pending) {
 		// give the batch's requests another replica if they have time.
 		b.retire(r, err)
 		for _, p := range batch {
-			b.retry(p, err)
+			b.retry(p, err, timing(p))
 		}
 
 	default:
 		// Deadline, a malformed response, or an error from Python. The
 		// replica is still reachable, so its slot goes back.
 		for _, p := range batch {
-			p.reply <- outcome{err: err}
+			b.finish(p, outcome{err: err}, Failed, timing(p))
 		}
 		b.ready <- r
 	}
 }
 
 // retry queues p again if it has attempts and time left, else fails it.
-func (b *Batcher) retry(p *pending, cause error) {
+// A retried request keeps its original enqueue time, so its queue time in
+// the report includes the failed attempt.
+func (b *Batcher) retry(p *pending, cause error, t rank.Timing) {
 	if p.attempts >= b.opts.MaxAttempts || p.ctx.Err() != nil || b.live.Load() == 0 {
-		p.reply <- outcome{err: cause}
+		b.finish(p, outcome{err: cause}, Failed, t)
 		return
 	}
 	select {
 	case b.queue <- p:
 		b.stats.retried.Add(1)
 	default:
-		p.reply <- outcome{err: cause}
+		b.finish(p, outcome{err: cause}, Failed, t)
 	}
 }
 
@@ -454,6 +507,13 @@ type Stats struct {
 type counters struct {
 	batches, queries, retried, expired, rejected, unavailable atomic.Int64
 }
+
+// Timings reports where requests spent their time since the batcher started
+// or ResetTimings was last called, grouped by outcome.
+func (b *Batcher) Timings() TimingReport { return b.timings.report() }
+
+// ResetTimings starts a fresh measurement window, e.g. before a load run.
+func (b *Batcher) ResetTimings() { b.timings.reset() }
 
 func (b *Batcher) Stats() Stats {
 	return Stats{
