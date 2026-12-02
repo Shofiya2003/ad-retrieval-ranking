@@ -45,6 +45,10 @@ type Request struct {
 }
 
 type Retrieval struct {
+	// How long startup waits for every replica to answer GetInfo. A replica
+	// only opens its port after building its HNSW index (~30s for 44,200
+	// ads), so this has to cover that.
+	StartupTimeout Duration `json:"startup_timeout"`
 	// Requests waiting for a free slot on any replica. When it's full the
 	// server answers 503 at once instead of queueing work it can't finish.
 	QueueSize int       `json:"queue_size"`
@@ -83,7 +87,8 @@ func Default() Config {
 			MaxBodyBytes:  8 << 10,
 		},
 		Retrieval: Retrieval{
-			QueueSize: 1024,
+			StartupTimeout: Duration(90 * time.Second),
+			QueueSize:      1024,
 			Replicas: []Replica{
 				{Name: "local", Addr: "localhost:50051", MaxInflightBatches: 2, MaxBatchSize: 32},
 			},
@@ -133,12 +138,13 @@ func (c Config) Validate() error {
 		bad("http.addr %q: %v", c.HTTP.Addr, err)
 	}
 	for name, d := range map[string]Duration{
-		"http.read_header_timeout": c.HTTP.ReadHeaderTimeout,
-		"http.read_timeout":        c.HTTP.ReadTimeout,
-		"http.write_timeout":       c.HTTP.WriteTimeout,
-		"http.idle_timeout":        c.HTTP.IdleTimeout,
-		"http.shutdown_timeout":    c.HTTP.ShutdownTimeout,
-		"request.deadline":         c.Request.Deadline,
+		"http.read_header_timeout":  c.HTTP.ReadHeaderTimeout,
+		"http.read_timeout":         c.HTTP.ReadTimeout,
+		"http.write_timeout":        c.HTTP.WriteTimeout,
+		"http.idle_timeout":         c.HTTP.IdleTimeout,
+		"http.shutdown_timeout":     c.HTTP.ShutdownTimeout,
+		"request.deadline":          c.Request.Deadline,
+		"retrieval.startup_timeout": c.Retrieval.StartupTimeout,
 	} {
 		if d <= 0 {
 			bad("%s must be positive, got %s", name, d)

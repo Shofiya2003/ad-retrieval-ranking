@@ -7,7 +7,7 @@ COUNT ?= 50000
 SEED ?= 42
 FAIL_UNDER ?= 0.85
 
-.PHONY: pipeline generate validate embed publish probe ground-truth retrieval proto proto-check test test-slow serve go-test clean help
+.PHONY: pipeline generate validate embed publish probe ground-truth retrieval proto-tools proto proto-check test test-slow serve go-test clean help
 
 help:
 	@grep -E '^[a-z-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -41,12 +41,31 @@ retrieval: ## Serve retrieval over gRPC for the latest bundle
 PROTOC := $(PY) -m grpc_tools.protoc -I proto
 PROTOS := proto/adretrieval/v1/retrieval.proto
 
-proto: ## Regenerate the Python gRPC code from the .proto
-	$(PROTOC) --python_out=. --grpc_python_out=. --pyi_out=. $(PROTOS)
+# Go code generators, pinned to the same versions as the runtime libraries in
+# serving/go.mod and installed into serving/bin (gitignored), so everyone
+# generates byte-identical code.
+GO_MODULE := github.com/Shofiya2003/ad-retrieval-ranking/serving
+GO_TOOLS := $(CURDIR)/serving/bin
+PROTOC_GEN_GO := google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+PROTOC_GEN_GO_GRPC := google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+GO_PLUGINS := --plugin=protoc-gen-go=$(GO_TOOLS)/protoc-gen-go --plugin=protoc-gen-go-grpc=$(GO_TOOLS)/protoc-gen-go-grpc
+go_out = --go_out=$(1) --go_opt=module=$(GO_MODULE) --go-grpc_out=$(1) --go-grpc_opt=module=$(GO_MODULE)
+py_out = --python_out=$(1) --grpc_python_out=$(1) --pyi_out=$(1)
 
-proto-check: ## Fail if the committed generated code is out of date
-	@tmp=$$(mktemp -d) && $(PROTOC) --python_out=$$tmp --grpc_python_out=$$tmp --pyi_out=$$tmp $(PROTOS) \
-		&& for f in $$(cd $$tmp && find . -name '*.py*'); do cmp -s $$tmp/$$f $$f || { echo "stale: $$f (run make proto)"; exit 1; }; done \
+proto-tools: ## Install the pinned Go protoc plugins into serving/bin
+	GOBIN=$(GO_TOOLS) go install $(PROTOC_GEN_GO)
+	GOBIN=$(GO_TOOLS) go install $(PROTOC_GEN_GO_GRPC)
+
+proto: proto-tools ## Regenerate the Python and Go gRPC code from the .proto
+	$(PROTOC) $(call py_out,.) $(PROTOS)
+	$(PROTOC) $(GO_PLUGINS) $(call go_out,serving) $(PROTOS)
+
+proto-check: proto-tools ## Fail if the committed generated code is out of date
+	@tmp=$$(mktemp -d) && mkdir -p $$tmp/py $$tmp/go \
+		&& $(PROTOC) $(call py_out,$$tmp/py) $(PROTOS) \
+		&& $(PROTOC) $(GO_PLUGINS) $(call go_out,$$tmp/go) $(PROTOS) \
+		&& for f in $$(cd $$tmp/py && find . -name '*.py*'); do cmp -s $$tmp/py/$$f $$f || { echo "stale: $$f (run make proto)"; exit 1; }; done \
+		&& for f in $$(cd $$tmp/go && find . -name '*.go'); do cmp -s $$tmp/go/$$f serving/$$f || { echo "stale: serving/$$f (run make proto)"; exit 1; }; done \
 		&& echo "generated code is up to date"
 
 test: ## Fast suite (no model download)
@@ -55,8 +74,8 @@ test: ## Fast suite (no model download)
 test-slow: ## Tests that load the real model
 	uv run pytest -m slow
 
-serve: ## Run the Go HTTP serving layer (CONFIG=... to pick a config file)
-	cd serving && go run ./cmd/server $(if $(CONFIG),-config $(abspath $(CONFIG)))
+serve: ## Run the Go HTTP serving layer (CONFIG=... for a config file, FAKE=1 without replicas)
+	cd serving && go run ./cmd/server $(if $(CONFIG),-config $(abspath $(CONFIG))) $(if $(FAKE),-fake)
 
 go-test: ## Go vet + unit tests, with the race detector
 	cd serving && go vet ./... && go test -race ./...

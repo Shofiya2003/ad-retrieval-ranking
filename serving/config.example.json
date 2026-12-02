@@ -15,6 +15,7 @@
     "max_body_bytes": 8192
   },
   "retrieval": {
+    "startup_timeout": "90s",
     "queue_size": 1024,
     "replicas": [
       { "name": "py-1", "addr": "localhost:50051", "max_inflight_batches": 2, "max_batch_size": 32 },

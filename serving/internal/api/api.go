@@ -201,6 +201,8 @@ func classify(err error, clientCtx context.Context) *apiError {
 		return &apiError{status: http.StatusGatewayTimeout, code: "deadline_exceeded", message: "no answer within the request deadline"}
 	case errors.Is(err, rank.ErrOverloaded):
 		return &apiError{status: http.StatusServiceUnavailable, code: "overloaded", message: "server is at capacity, retry shortly"}
+	case errors.Is(err, rank.ErrUnavailable):
+		return &apiError{status: http.StatusServiceUnavailable, code: "unavailable", message: "retrieval is temporarily unavailable, retry shortly"}
 	case errors.As(err, &invalid):
 		return badRequest(invalid.Reason)
 	default:

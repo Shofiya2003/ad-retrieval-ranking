@@ -42,6 +42,11 @@ type Ranker interface {
 // example because the queue was full. Retrying elsewhere is safe.
 var ErrOverloaded = errors.New("overloaded")
 
+// ErrUnavailable means no retrieval replica could take the request, for
+// example because it is down or restarting. Like ErrOverloaded, it's a
+// temporary server-side condition, not a bug.
+var ErrUnavailable = errors.New("retrieval unavailable")
+
 // InvalidQueryError means the query itself can't be served, for example it is
 // longer than the model's token limit. Retrying won't help.
 type InvalidQueryError struct{ Reason string }
