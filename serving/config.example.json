@@ -1,0 +1,24 @@
+{
+  "http": {
+    "addr": ":8080",
+    "read_header_timeout": "2s",
+    "read_timeout": "5s",
+    "write_timeout": "5s",
+    "idle_timeout": "60s",
+    "shutdown_timeout": "10s"
+  },
+  "request": {
+    "deadline": "100ms",
+    "default_k": 10,
+    "max_k": 100,
+    "max_query_bytes": 1024,
+    "max_body_bytes": 8192
+  },
+  "retrieval": {
+    "queue_size": 1024,
+    "replicas": [
+      { "name": "py-1", "addr": "localhost:50051", "max_inflight_batches": 2, "max_batch_size": 32 },
+      { "name": "py-2", "addr": "localhost:50052", "max_inflight_batches": 2, "max_batch_size": 32 }
+    ]
+  }
+}

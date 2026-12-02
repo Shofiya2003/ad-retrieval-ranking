@@ -7,7 +7,7 @@ COUNT ?= 50000
 SEED ?= 42
 FAIL_UNDER ?= 0.85
 
-.PHONY: pipeline generate validate embed publish probe ground-truth retrieval proto proto-check test test-slow go-test clean help
+.PHONY: pipeline generate validate embed publish probe ground-truth retrieval proto proto-check test test-slow serve go-test clean help
 
 help:
 	@grep -E '^[a-z-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -55,8 +55,11 @@ test: ## Fast suite (no model download)
 test-slow: ## Tests that load the real model
 	uv run pytest -m slow
 
-go-test: ## Go vet + unit tests
-	cd serving && go vet ./... && go test ./...
+serve: ## Run the Go HTTP serving layer (CONFIG=... to pick a config file)
+	cd serving && go run ./cmd/server $(if $(CONFIG),-config $(abspath $(CONFIG)))
+
+go-test: ## Go vet + unit tests, with the race detector
+	cd serving && go vet ./... && go test -race ./...
 
 clean: ## Delete all generated data
 	rm -rf data/raw/* data/clean/* data/embedded data/published data/eval
