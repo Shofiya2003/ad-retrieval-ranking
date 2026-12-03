@@ -10,16 +10,50 @@ It's built the way production ad stacks are split:
   into a semantic embedding, and publishes a versioned, checksummed bundle.
 - **A retrieval service (Python)** is the whole retrieval engine: it loads the bundle, embeds
   each query with the same pinned model, and searches an approximate nearest-neighbour index
-  (hnswlib HNSW). It runs as several replicas.
+  (hnswlib HNSW). It runs as several replicas, with Redis next to them as a cache.
 - **An online serving layer (Go)** handles the request path: concurrency, deadlines and
-  backpressure, batching requests for the retrieval replicas, Redis as both the feature store
-  and the cache, and ranking. It calls the retrieval service over **gRPC** and never touches a
-  vector or the model itself.
+  backpressure, batching requests for the retrieval replicas, and ranking. It calls the
+  retrieval service over **gRPC** and never touches a vector or the model itself.
 
 The goal isn't scale for its own sake. It's to make the decisions a real ad system depends on
 explicit, tested and measured: what counts as bad data, how vectors are produced and shipped,
 how the serving process knows its data is intact, and what accuracy is lost when exact search
 becomes approximate.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    C([Client])
+
+    subgraph GO["Go server"]
+        API["Serving layer<br/>HTTP API · deadlines · backpressure<br/>batching · replica routing"]
+        RK["Ranker"]
+    end
+
+    subgraph PY["Retrieval replicas ×N (Python)"]
+        EMB["Embedding engine<br/>all-MiniLM-L6-v2"]
+        RET["Retrieval engine<br/>hnswlib HNSW"]
+    end
+
+    R[("Redis<br/>cache")]
+    BUN[["Versioned ad bundle<br/>from the offline pipeline"]]
+
+    C -->|"POST /v1/rank"| API
+    API -->|"gRPC RetrieveBatch<br/>query texts"| EMB
+    EMB -->|"query vectors"| RET
+    RET -->|"gRPC reply<br/>(ad_id, score) per query"| API
+    PY <-->|"cached results"| R
+    BUN -.->|"loaded at startup"| PY
+    API -->|"candidates"| RK
+    RK -->|"ranked ads"| API
+    API -->|"top-k ads"| C
+```
+
+The Go server owns the request path and the ranking. Python owns everything that needs the
+model or the vectors: it embeds the queries and searches the ad index, and keeps repeated
+queries' results in Redis. The two talk only over gRPC: Go sends query text, Python sends back
+ad IDs and scores.
 
 ## How an ad request is served
 
@@ -28,28 +62,23 @@ sequenceDiagram
     autonumber
     actor C as Client
     participant API as Go server<br/>POST /v1/rank
-    participant R as Redis
     participant B as Batcher (Go)
     participant RS as Retrieval replicas ×N<br/>(Python: MiniLM + hnswlib HNSW)
-    participant RK as Ranker
+    participant R as Redis
+    participant RK as Ranker (Go)
 
     C->>API: query "how do I lower my tax bill", k = 10
-    API->>R: cached result for this query?
-    alt cache hit
-        R-->>API: ranked ads
-    else cache miss
-        API->>B: (query, k, reply channel)
-        Note over B: groups waiting requests into one batch<br/>and picks a replica with a free slot
-        B->>RS: gRPC RetrieveBatch([q1 … qn])
-        Note right of RS: embed the batch, then one batched<br/>HNSW search over in-memory ad vectors
-        RS-->>B: results[i] for queries[i] + bundle_version
-        B-->>API: this request's (ad_id, score) candidates
-        API->>R: fetch features for candidates
-        R-->>API: bid, category, advertiser features
-        API->>RK: candidates + features
-        RK-->>API: ads ordered by relevance and bid
-        API->>R: cache the ranked result
-    end
+    API->>B: (query, k, reply channel)
+    Note over B: groups waiting requests into one batch<br/>and picks a replica with a free slot
+    B->>RS: gRPC RetrieveBatch([q1 … qn])
+    RS->>R: cached results for these queries?
+    R-->>RS: hits
+    Note right of RS: misses only: embed them as one batch,<br/>then one batched HNSW search over in-memory ad vectors
+    RS->>R: cache the new results
+    RS-->>B: results[i] for queries[i] + bundle_version
+    B-->>API: this request's (ad_id, score) candidates
+    API->>RK: candidates
+    RK-->>API: ads ordered by relevance and bid
     API-->>C: top-k ads (id, headline, score)
 
     Note over API,RS: Ads are never embedded per request. Their vectors were computed offline<br/>and loaded at startup from a verified bundle. Both services must agree on the bundle version.
@@ -69,25 +98,22 @@ sequenceDiagram
    `GetInfo` reports with what it expects, and checks `bundle_version` on every response.
    Otherwise an `ad_id` could point at the wrong ad.
 4. **Ranking answers "which relevant ad should win?"** Candidates are scored on relevance plus
-   explicit signals such as bid and category from the feature store, which is why bid and
-   category are kept out of the vectors.
-5. **Redis sits on both sides of the work.** It caches the final result for repeated queries
-   and stores the per-ad features the ranker needs.
+   explicit signals such as bid and category, which is why bid and category are kept out of
+   the vectors.
+5. **Redis caches retrieval next to the model.** A repeated query skips embedding and search,
+   the most expensive steps on the request path.
 
 Everything on the request path reads from memory or Redis, apart from embedding the one short
 query. The expensive step, embedding the ad corpus, happens offline in the Python pipeline,
 which publishes a versioned bundle that the retrieval service loads at startup.
 
-Go's concurrency lets the serving layer hold many requests in flight and fan out to Redis and
-ranking in parallel. On a cache miss, though, throughput is capped by the model's compute in the
+Go's concurrency lets the serving layer hold many requests in flight. On a cache miss, though, throughput is capped by the model's compute in the
 retrieval replicas, which is why batching and replica routing live in Go.
 
 **Built:** data generation, validation + cleaning, embedding, atomic publishing, the Python gRPC
 retrieval service (HNSW + exact search, single and batched queries), the Go HTTP API
 (`POST /v1/rank`) with its config, the Go gRPC client, and the batcher that groups concurrent
 requests and routes batches to healthy replicas.
-**In progress:** replicas announcing their capacity in `GetInfo`, tuning HNSW against measured
-recall, Redis, the ranking model, and zero-downtime hot reload.
 
 ## Tech stack
 
@@ -99,7 +125,7 @@ recall, Redis, the ranking model, and zero-downtime hot reload.
 | Retrieval | **hnswlib** (HNSW), served from Python over **gRPC** (`grpcio`) | C++ core that releases the GIL, and no OpenMP (see below); lives next to the model that embeds queries |
 | Serving | **Go** 1.26 (standard library HTTP, `log/slog`, `grpc-go`) | Cheap concurrency, deadlines and predictable latency on the request path |
 | Service contract | **gRPC + protobuf** | One versioned `.proto` with generated code in both languages, plus per-call deadlines |
-| Feature store / cache | **Redis** | Per-ad features and hot query results |
+| Cache | **Redis** | Retrieval results for repeated queries, next to the Python replicas |
 | Data format | JSONL + raw little-endian `float32` + a JSON manifest | Streamable, appendable, and loadable in one pass |
 | Testing | **pytest** (189 fast + 8 model-loading), Go `testing` with the race detector | Fast suite runs without downloading the model |
 | Orchestration | **Make** | Every stage is a gate; a failure stops the pipeline |
@@ -305,17 +331,37 @@ answered real queries in about 8–10 ms, and passed Python's token-limit reject
 **The batcher** (`internal/batch`) groups concurrent requests into one `RetrieveBatch` call and
 hands each result back to the request it belongs to:
 
+```mermaid
+flowchart TB
+    H["Handler goroutine<br/>one per request, from net/http<br/>(Batcher.Rank)"]
+    Q[("Queue<br/>bounded list under a lock")]
+    T{{"Slot tokens<br/>one channel, max_inflight_batches per replica"}}
+    COL["Collector goroutine<br/>one, lives as long as the Batcher"]
+    S["Sender goroutine<br/>one per batch, exits when the batch is done"]
+    PY["Python retrieval replica"]
+
+    H -->|"push the request + its own reply channel<br/>full → 503 at once"| Q
+    Q -->|"wake-up (notify channel)"| COL
+    T -->|"a token naming a replica with room"| COL
+    COL -->|"pop up to that replica's max batch size<br/>go send(replica, batch)"| S
+    S -->|"gRPC RetrieveBatch"| PY
+    PY -->|"results[i] for queries[i]"| S
+    S -->|"results[i] → batch[i]'s reply channel<br/>(buffered, one slot)"| H
+    S -->|"token back"| T
 ```
-handler goroutine (1 per request)   puts the request on the queue with its own reply channel,
-        |                           then waits for that channel or its deadline
-   queue (bounded)                  full -> 503 at once, never a blocked handler
-        |
-collector goroutine (1)             takes the first waiting request, then a slot token naming a
-        |                           replica with room, then whatever else is queued (up to that
-        |                           replica's max batch size)
-sender goroutine (1 per batch)      one RetrieveBatch call; results[i] -> batch[i]'s reply
-                                    channel; the slot token goes back
-```
+
+- **Handler goroutine** (one per request, from `net/http`): puts the request on the queue with
+  its own reply channel, then waits for that channel or its deadline, whichever comes first. If
+  the deadline wins while the request is still queued, it removes its own entry.
+- **Collector goroutine** (one, started with the batcher): takes the first waiting request, then
+  a slot token naming a replica with room, then whatever else is queued, up to that replica's
+  max batch size. It never talks to Python itself.
+- **Sender goroutine** (one per batch): makes the `RetrieveBatch` call, writes `results[i]`
+  into `batch[i]`'s reply channel, which wakes that request's handler, and gives the slot token
+  back.
+
+How it behaves:
+
 
 - **Batches grow with load, with no timer.** At light load a request finds a free slot and
   travels alone. While every slot is busy the queue grows, and the next free slot takes all of
