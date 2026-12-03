@@ -90,7 +90,7 @@ func Default() Config {
 			StartupTimeout: Duration(90 * time.Second),
 			QueueSize:      1024,
 			Replicas: []Replica{
-				{Name: "local", Addr: "localhost:50051", MaxInflightBatches: 2, MaxBatchSize: 32},
+				{Name: "local", Addr: "localhost:50051", MaxInflightBatches: 2, MaxBatchSize: 16},
 			},
 		},
 	}

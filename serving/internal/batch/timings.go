@@ -30,10 +30,21 @@ const (
 
 var outcomes = []Outcome{OK, Late, Expired, Rejected, Failed}
 
-// sample is one request's time, by stage.
+// sample is one request's time, by stage, and what its batch looked like.
 type sample struct {
 	rank.Timing
 	Total time.Duration // enqueue to result delivered (or dropped)
+	batchContext
+}
+
+// batchContext is what else was true when a request's batch was sent, so
+// late requests can be compared with on-time ones beyond their timings.
+type batchContext struct {
+	Replica           string
+	SentAt            time.Time
+	Inflight          int // batches on that replica at the time, this one included
+	QueryBytes        int // this request's query
+	LongestQueryBytes int // the batch's longest query: a batch is padded to it
 }
 
 // recorder keeps the most recent samples per outcome. Samples, not
@@ -156,6 +167,45 @@ func percentile(sorted []float64, q float64) float64 {
 	}
 	i := int(q*float64(len(sorted))+0.999999) - 1
 	return sorted[max(0, min(i, len(sorted)-1))]
+}
+
+// SampleRecord is one request as /debug/samples reports it.
+type SampleRecord struct {
+	Outcome           Outcome `json:"outcome"`
+	SentAtUnixMS      float64 `json:"sent_at_unix_ms,omitempty"`
+	Replica           string  `json:"replica,omitempty"`
+	Inflight          int     `json:"inflight,omitempty"`
+	BatchSize         int     `json:"batch_size"`
+	QueryBytes        int     `json:"query_bytes"`
+	LongestQueryBytes int     `json:"longest_query_bytes,omitempty"`
+	TotalMS           float64 `json:"total_ms"`
+	QueueMS           float64 `json:"queue_ms"`
+	RPCMS             float64 `json:"rpc_ms"`
+	PythonMS          float64 `json:"python_ms"`
+	EmbedMS           float64 `json:"embed_ms"`
+	SearchMS          float64 `json:"search_ms"`
+}
+
+// records returns every kept request, for analysis outside the server.
+func (r *recorder) records() []SampleRecord {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []SampleRecord
+	for _, o := range outcomes {
+		for _, s := range r.samples[o] {
+			rec := SampleRecord{
+				Outcome: o, Replica: s.Replica, Inflight: s.Inflight, BatchSize: s.BatchSize,
+				QueryBytes: s.QueryBytes, LongestQueryBytes: s.LongestQueryBytes,
+				TotalMS: ms(s.Total), QueueMS: ms(s.Queue), RPCMS: ms(s.RPC),
+				PythonMS: ms(s.Python), EmbedMS: ms(s.Embed), SearchMS: ms(s.Search),
+			}
+			if !s.SentAt.IsZero() {
+				rec.SentAtUnixMS = float64(s.SentAt.UnixMicro()) / 1000
+			}
+			out = append(out, rec)
+		}
+	}
+	return out
 }
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }

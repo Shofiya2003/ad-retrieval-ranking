@@ -162,9 +162,10 @@ func run() error {
 	return nil
 }
 
-// withDebug adds /debug/timings next to the API when the batcher is in use:
-// GET reports where requests spent their time, grouped by outcome, and
-// DELETE starts a fresh window (the load generator does this before a run).
+// withDebug adds /debug/timings and /debug/samples next to the API when the
+// batcher is in use. GET /debug/timings reports where requests spent their
+// time, grouped by outcome; DELETE starts a fresh window (the load generator
+// does this before a run). GET /debug/samples returns the raw records.
 // It's on the same port as the API, which is fine locally; a production
 // server would put it on an internal port or export metrics instead.
 func withDebug(routes http.Handler, b *batch.Batcher, log *slog.Logger) http.Handler {
@@ -184,6 +185,18 @@ func withDebug(routes http.Handler, b *batch.Batcher, log *slog.Logger) http.Han
 	mux.HandleFunc("DELETE /debug/timings", func(w http.ResponseWriter, _ *http.Request) {
 		b.ResetTimings()
 		w.WriteHeader(http.StatusNoContent)
+	})
+	// One JSON record per request in the current window, for comparing late
+	// requests with on-time ones (batch size, replica, load, query length).
+	mux.HandleFunc("GET /debug/samples", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		enc := json.NewEncoder(w)
+		for _, s := range b.Samples() {
+			if err := enc.Encode(s); err != nil {
+				log.Error("encode samples", "err", err)
+				return
+			}
+		}
 	})
 	return mux
 }
