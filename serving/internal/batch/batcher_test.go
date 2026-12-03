@@ -184,7 +184,7 @@ func TestRequestsWaitingForASlotGoOutTogether(t *testing.T) {
 		answers[i] = rankAsync(b, context.Background(), req(fmt.Sprint("r", i+1), fmt.Sprint("q", i+1), 2))
 	}
 	// One waits in the collector's hand for the slot, 19 in the queue.
-	eventually(t, "20 requests to be waiting", func() bool { return len(b.queue) == 19 })
+	eventually(t, "20 requests to be waiting", func() bool { return b.queue.len() == 19 })
 
 	close(f.gate)
 	checkAds(t, <-first, "q0", 2)
@@ -273,10 +273,10 @@ func TestAFullQueueTurnsRequestsAwayAtOnce(t *testing.T) {
 	rankAsync(b, context.Background(), req("r0", "q", 1))
 	eventually(t, "r0 in flight", func() bool { return len(f.received()) == 1 })
 	rankAsync(b, context.Background(), req("r1", "q", 1))
-	eventually(t, "r1 in the collector's hand", func() bool { return len(b.queue) == 0 })
+	eventually(t, "r1 in the collector's hand", func() bool { return b.queue.taken() == 2 })
 	rankAsync(b, context.Background(), req("r2", "q", 1))
 	rankAsync(b, context.Background(), req("r3", "q", 1))
-	eventually(t, "the queue to fill", func() bool { return len(b.queue) == 2 })
+	eventually(t, "the queue to fill", func() bool { return b.queue.len() == 2 })
 
 	start := time.Now()
 	_, err := b.Rank(context.Background(), req("r4", "q", 1))
@@ -356,7 +356,7 @@ func TestARejectedQueryFailsAloneInsideItsBatch(t *testing.T) {
 	good1 := rankAsync(b, context.Background(), req("g1", "shoes", 2))
 	bad := rankAsync(b, context.Background(), req("b", "bad", 2))
 	good2 := rankAsync(b, context.Background(), req("g2", "tax", 2))
-	eventually(t, "all three waiting", func() bool { return len(b.queue) == 2 })
+	eventually(t, "all three waiting", func() bool { return b.queue.len() == 2 })
 	close(f.gate)
 
 	<-first
@@ -467,7 +467,7 @@ func TestCloseFinishesInflightAndFailsTheRest(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		queued = append(queued, rankAsync(b, context.Background(), req(fmt.Sprint("r", i), "q", 1)))
 	}
-	eventually(t, "three waiting", func() bool { return len(b.queue) == 2 })
+	eventually(t, "three waiting", func() bool { return b.queue.len() == 2 })
 
 	closed := make(chan struct{})
 	go func() { b.Close(); close(closed) }()
@@ -502,5 +502,124 @@ func TestNewRejectsBadSetups(t *testing.T) {
 	bad.QueueSize = 0
 	if _, err := New([]Backend{{Replica: newFake("a"), MaxInflight: 1, MaxBatch: 8}}, bad, log); err == nil {
 		t.Error("zero queue accepted")
+	}
+}
+
+// A request giving up must not free its replica's slot: the replica is still
+// working on the batch, and sending it another would overload it.
+func TestASlotStaysTakenUntilTheReplicaAnswers(t *testing.T) {
+	f := newFake("py-1")
+	f.gate = make(chan struct{})
+	b := start(t, testOptions(), Backend{Replica: f, MaxInflight: 1, MaxBatch: 8})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := b.Rank(ctx, req("gave-up", "q0", 1)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+
+	next := rankAsync(b, context.Background(), req("next", "q1", 1))
+	time.Sleep(50 * time.Millisecond)
+	if n := len(f.received()); n != 1 {
+		t.Fatalf("replica got %d batches while still busy with the first", n)
+	}
+
+	close(f.gate)
+	checkAds(t, <-next, "q1", 1)
+}
+
+func TestRPCTimeoutFreesTheSlotOfAReplicaThatNeverAnswers(t *testing.T) {
+	f := newFake("py-1")
+	f.gate = make(chan struct{}) // never opened during the test
+	defer close(f.gate)
+	opts := testOptions()
+	opts.RPCTimeout = 50 * time.Millisecond
+	b := start(t, opts, Backend{Replica: f, MaxInflight: 1, MaxBatch: 8})
+
+	first := rankAsync(b, context.Background(), req("r0", "q0", 1))
+	if a := <-first; !errors.Is(a.err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the call to time out", a.err)
+	}
+	rankAsync(b, context.Background(), req("r1", "q1", 1))
+	eventually(t, "the slot freed and the next batch sent", func() bool { return len(f.received()) == 2 })
+}
+
+// While every slot is busy, a request that gives up must leave the queue at
+// once, so the space goes to live requests instead of 503s.
+func TestAnAbandonedRequestLeavesTheQueueAtOnce(t *testing.T) {
+	f := newFake("py-1")
+	f.gate = make(chan struct{})
+	opts := testOptions()
+	opts.QueueSize = 2
+	b := start(t, opts, Backend{Replica: f, MaxInflight: 1, MaxBatch: 8})
+	defer close(f.gate)
+
+	rankAsync(b, context.Background(), req("r0", "q", 1))
+	eventually(t, "r0 in flight", func() bool { return len(f.received()) == 1 })
+	rankAsync(b, context.Background(), req("r1", "q", 1))
+	eventually(t, "r1 in the collector's hand", func() bool { return b.queue.taken() == 2 })
+
+	// Fill the queue with requests that time out (deadline) or whose client
+	// leaves (cancel). The slot stays busy the whole time.
+	short, cancelShort := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancelShort()
+	gone, leave := context.WithCancel(context.Background())
+	timedOut := rankAsync(b, short, req("dead-1", "q", 1))
+	hungUp := rankAsync(b, gone, req("dead-2", "q", 1))
+	eventually(t, "the queue to fill", func() bool { return b.queue.len() == 2 })
+	leave()
+
+	for _, ch := range []<-chan answer{timedOut, hungUp} {
+		if a := <-ch; a.err == nil {
+			t.Fatal("an abandoned request got an answer")
+		}
+	}
+	if n := b.queue.len(); n != 0 {
+		t.Fatalf("queue holds %d abandoned requests, want 0", n)
+	}
+	if s := b.Stats(); s.Expired != 2 || s.Rejected != 0 {
+		t.Fatalf("stats = %+v", s)
+	}
+
+	// The space is free again for live requests.
+	rankAsync(b, context.Background(), req("live-1", "q", 1))
+	rankAsync(b, context.Background(), req("live-2", "q", 1))
+	eventually(t, "both live requests queued", func() bool { return b.queue.len() == 2 })
+	if b.Stats().Rejected != 0 {
+		t.Fatal("a live request was turned away")
+	}
+}
+
+func TestQueueRemoveAndPop(t *testing.T) {
+	q := newQueue(3)
+	ps := make([]*pending, 4)
+	for i := range ps {
+		ps[i] = &pending{ctx: context.Background(), req: req(fmt.Sprint(i), "q", 1)}
+	}
+	for _, p := range ps[:3] {
+		if !q.push(p) {
+			t.Fatal("push refused below the limit")
+		}
+	}
+	if q.push(ps[3]) {
+		t.Fatal("push accepted over the limit")
+	}
+	if !q.remove(ps[1]) || q.remove(ps[1]) {
+		t.Fatal("remove should succeed once")
+	}
+	if !q.push(ps[3]) {
+		t.Fatal("removing should free space")
+	}
+	got := q.pop(10)
+	if len(got) != 3 || got[0] != ps[0] || got[1] != ps[2] || got[2] != ps[3] {
+		t.Fatalf("pop order wrong: %v", got)
+	}
+	if q.remove(ps[0]) {
+		t.Fatal("a popped entry can't be removed")
+	}
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	if q.push(&pending{ctx: done}) {
+		t.Fatal("a request whose context is done must not be queued")
 	}
 }

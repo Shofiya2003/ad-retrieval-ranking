@@ -356,7 +356,9 @@ serialization, waiting for a Python thread). The batcher also records every requ
 those whose handler already returned a `504`, grouped by outcome: `ok`, `late` (the answer came
 back after the deadline), `expired` (dropped while queued), `rejected` and `failed`.
 `GET /debug/timings` reports percentiles per stage and outcome, and `cmd/loadgen` prints them
-after each run.
+after each run. `GET /debug/samples` returns every recorded request as one JSON line, with its
+batch's replica, size, longest query and the time it was sent, for comparing late requests with
+on-time ones.
 
 Two replicas on the M4 CPU, 64 clients, 10 s:
 
@@ -376,8 +378,40 @@ Late requests didn't wait long in the queue (p50 8 ms). Their batch was slow: th
 90–130 ms where an on-time batch takes about 38 ms. Embedding is most of Python's time, then
 search. A batch of 21 took 26 ms to embed here, against about 12 ms on an idle machine: four
 batches run at once on one laptop (two replicas × two slots), sharing the same matrix hardware.
-For most late requests the call was cancelled at the deadline, so Python's own numbers never came
-back and the whole call shows as `transport`.
+In this run calls were still cut at the deadline, so Python's numbers for late requests never
+came back. The batcher now lets every call finish (capped at 2 s): Python doesn't stop work when
+the caller gives up, so cutting the call only freed the slot while the replica was still busy.
+
+**Batch size.** Same setup, 15 s runs, twice each:
+
+```
+max batch   ok/s           late
+8           ~1,000         6.5%    small batches can't keep up, the queue grows
+16          1,683 / 1,877  0.3%    the default
+32          1,687 / 1,586  0.3%
+```
+
+**Why some batches are late.** Late and on-time requests have the same batch size, query
+length, longest query in the batch, replica and batches in flight. Lateness belongs to whole
+batches: every request in a slow batch is late. The slow batches spend 3–4x longer in embedding
+for the same work. Each batch runs on one torch thread, and the M4 has 4 performance and 6
+efficiency cores. Under load there are more busy threads than performance cores, so some batches
+land on an efficiency core, where a batch of 16 takes 48 ms instead of 8.4 ms. Rare multi-second
+stalls of every replica at once line up with heavy swapping on a 16 GB laptop.
+
+**Requests that give up leave the queue at once.** The queue is a list under a lock, not a
+channel, so a handler whose deadline passes (or whose client hangs up) removes its own entry.
+With a channel, abandoned entries stayed until the collector reached them. During a Python
+stall the collector waits for a slot, the queue filled with requests nobody was waiting for,
+and live ones were turned away. With both replicas frozen for 3 s under load:
+
+```
+                               200      503      504
+abandoned entries stay      16,768   29,655    2,710
+abandoned entries leave     19,199        0    3,008
+```
+
+The `504`s can't be avoided: nothing answers for 3 s. The `503`s were the batcher's own doing.
 
 **Two more bugs found on the way.** A retried request could pick the dead replica's *other*
 token and use its last attempt there; a replica's tokens are now all held back once it's out.

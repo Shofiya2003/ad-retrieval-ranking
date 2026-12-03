@@ -38,7 +38,7 @@ func TestEachResponseCarriesItsStages(t *testing.T) {
 	// holds r1 while it waits for the slot), so r1's wait starts no later
 	// than this point.
 	behind := rankAsync(b, context.Background(), req("r2", "q2", 1))
-	eventually(t, "r2 queued behind r1", func() bool { return len(b.queue) == 1 })
+	eventually(t, "r2 queued behind r1", func() bool { return b.queue.len() == 1 })
 	queuedFor := 60 * time.Millisecond
 	time.Sleep(queuedFor)
 	close(f.gate)
@@ -162,5 +162,38 @@ func TestTheRecorderKeepsOnlyTheMostRecentSamples(t *testing.T) {
 	g, _ := group(r.report(), OK)
 	if total := stage(g, "total"); g.Count != 3 || total.Max != 5 || total.P50 != 4 {
 		t.Fatalf("count %d, total %+v; want the last three (3,4,5)", g.Count, total)
+	}
+}
+
+func TestSamplesDescribeEachRequestsBatch(t *testing.T) {
+	f := newFake("py-1")
+	f.gate = make(chan struct{})
+	b := start(t, testOptions(), Backend{Replica: f, MaxInflight: 1, MaxBatch: 8})
+
+	first := rankAsync(b, context.Background(), req("r0", "q0", 1))
+	eventually(t, "r0 in flight", func() bool { return len(f.received()) == 1 })
+	short := rankAsync(b, context.Background(), req("r1", "ab", 1))
+	long := rankAsync(b, context.Background(), req("r2", "a much longer query", 1))
+	eventually(t, "both waiting", func() bool { return b.queue.len() == 1 })
+	close(f.gate)
+	<-first
+	<-short
+	<-long
+
+	var found int
+	for _, s := range b.Samples() {
+		if s.BatchSize != 2 {
+			continue
+		}
+		found++
+		if s.Replica != "py-1" || s.Inflight != 1 || s.LongestQueryBytes != len("a much longer query") || s.SentAtUnixMS == 0 {
+			t.Errorf("sample = %+v", s)
+		}
+		if s.QueryBytes != 2 && s.QueryBytes != len("a much longer query") {
+			t.Errorf("query_bytes = %d", s.QueryBytes)
+		}
+	}
+	if found != 2 {
+		t.Fatalf("found %d samples from the batch of two", found)
 	}
 }
