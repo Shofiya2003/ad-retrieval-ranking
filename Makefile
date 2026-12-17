@@ -3,19 +3,29 @@
 # having gates rather than warnings.
 
 PY := uv run python
-COUNT ?= 50000
+COUNT ?= 15000
+ESCI_PRODUCTS ?= 50000
 SEED ?= 42
 FAIL_UNDER ?= 0.85
 
-.PHONY: pipeline generate validate embed publish probe ground-truth retrieval proto-tools proto proto-check test test-slow serve go-test clean help
+.PHONY: pipeline generate esci mix eval bench validate embed publish probe ground-truth retrieval proto-tools proto proto-check test test-slow serve go-test clean help
 
 help:
 	@grep -E '^[a-z-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
 
-pipeline: generate validate embed publish probe ground-truth ## Run every stage, raw data to a published bundle
+pipeline: generate esci mix validate embed publish probe ground-truth ## Run every stage, raw data to a published bundle
 
 generate: ## Synthesise raw ads with seeded defects
-	$(PY) scripts/generate_raw_ads.py --count $(COUNT) --seed $(SEED)
+	$(PY) scripts/generate_raw_ads.py --count $(COUNT) --seed $(SEED) --out data/raw/ads_generated.jsonl
+
+esci: data/raw/ads_esci.jsonl ## Import real products and labelled queries from ESCI (1.2GB download, deleted after)
+
+# A file target, so re-running the pipeline doesn't download it all again.
+data/raw/ads_esci.jsonl:
+	uv run --extra data python scripts/import_esci.py --products $(ESCI_PRODUCTS) --seed $(SEED) --out $@
+
+mix: ## Interleave generated and ESCI ads into data/raw/ads_raw.jsonl
+	$(PY) scripts/mix_raw_ads.py --seed $(SEED)
 
 validate: ## Phase 1: clean + reject, gated on pass rate
 	$(PY) -m ingestion.validate --fail-under $(FAIL_UNDER)
@@ -32,6 +42,12 @@ probe: ## Sanity-check the published vectors with brute-force search
 
 ground-truth: ## Exact top-10 + query vectors, the ground truth for HNSW recall
 	$(PY) scripts/probe_embeddings.py --k 10 --dump-ground-truth data/eval/ground_truth.json
+
+eval: ## Relevance against ESCI's labels, and the similarity cutoff sweep
+	$(PY) scripts/eval_relevance.py
+
+bench: ## HNSW recall, latency, throughput and memory
+	uv run --extra serve python scripts/bench_retrieval.py
 
 PORT ?= 50051
 

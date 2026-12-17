@@ -6,7 +6,7 @@
    dog beds, everything downstream is built on sand and better to know now.
 
 2. GROUND TRUTH FOR HNSW RECALL. This search is EXACT -- it compares the query
-   against all 44,200 ads. HNSW is APPROXIMATE, so its recall
+   against every ad. HNSW is APPROXIMATE, so its recall
    ("what fraction of the true top-K did it actually find?") can only be
    measured against an exact answer. --dump-ground-truth writes these results
    for HNSW to score itself against, which is what turns the
@@ -119,15 +119,17 @@ def main() -> int:
                 mark = " <-- expected" if ad["category"] == expected else ""
             print(f"    {scores[row][rank]:.3f}  [{ad['category']:<13}] {ad['headline'][:62]}{mark}")
         if expected is not None:
-            top_hits = sum(ads[int(i)]["category"] == expected for i in indices[row])
+            # Imported ESCI ads have no category, so they can't be judged here.
+            known = [ads[int(i)]["category"] for i in indices[row] if ads[int(i)]["category"]]
+            top_hits = known.count(expected)
             hits += top_hits
-            scored += args.k
-            print(f"    -> {top_hits}/{args.k} in the expected category ({expected})")
+            scored += len(known)
+            print(f"    -> {top_hits}/{len(known)} ads with a category match ({expected})")
         print()
 
     if scored:
         print(f"  category precision@{args.k}: {hits}/{scored} = {hits / scored:.1%}")
-        print("  (a rough signal only -- category is a stand-in for a real relevance label)\n")
+        print("  (a rough signal only -- scripts/eval_relevance.py uses real relevance labels)\n")
 
     if args.dump_ground_truth:
         payload = {

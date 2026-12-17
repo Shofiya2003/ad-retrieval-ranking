@@ -39,94 +39,189 @@ from ingestion.schema import CATEGORIES  # noqa: E402
 
 # --- Ad copy building blocks ---------------------------------------------
 
-CATALOG: dict[str, dict[str, list[str]]] = {
+# Every product carries its own features, and an ad takes all its copy from one
+# product. Brands belong to a category; features never do, or a USB-C hub would
+# be sold on its 40-hour battery.
+CATALOG: dict[str, dict] = {
     "apparel": {
         "brands": ["Northloom", "Verda", "Atlas Thread", "Kestrel", "Maren", "Bly", "Ondra", "Halcyon"],
-        "products": ["merino sweater", "linen shirt", "rain shell", "chino trousers", "wool coat",
-                     "denim jacket", "thermal base layer", "packable parka", "oxford shirt", "knit cardigan"],
-        "hooks": ["built for cold mornings", "cut for everyday wear", "made to outlast the season",
-                  "soft on day one", "no-iron finish", "designed in-house"],
+        "products": {
+            "merino sweater": ["warm merino wool", "soft enough for bare skin", "naturally odour resistant", "fine knit for layering"],
+            "linen shirt": ["breathable linen for hot days", "relaxed summer fit", "gets softer with every wash", "light enough for the beach"],
+            "rain shell": ["fully waterproof with taped seams", "adjustable storm hood", "windproof and breathable", "keeps you dry in heavy rain"],
+            "chino trousers": ["slim fit stretch cotton", "smart enough for the office", "wrinkle-resistant finish", "sits comfortably all day"],
+            "wool coat": ["heavy wool for cold winters", "fully lined for warmth", "classic long cut", "deep inside pockets"],
+            "denim jacket": ["classic rigid denim", "button front with chest pockets", "easy layer for spring", "breaks in with wear"],
+            "thermal base layer": ["keeps you warm on the ski slopes", "moisture-wicking fabric", "snug fit under any jacket", "brushed inner lining"],
+            "packable parka": ["insulated for freezing winters", "waterproof outer shell", "folds into its own pocket", "warm down-alternative fill"],
+            "oxford shirt": ["button-down collar", "crisp cotton for work", "no-iron finish", "fits under a blazer"],
+            "knit cardigan": ["cosy chunky knit", "open front with pockets", "easy layer for chilly evenings", "soft cotton blend"],
+        },
     },
     "footwear": {
         "brands": ["Strider", "Panafoot", "Oakstep", "Lumen", "Trailhead", "Cobble & Co", "Rivet", "Solace"],
-        "products": ["running shoes", "hiking boots", "leather loafers", "trail runners", "court sneakers",
-                     "waterproof boots", "recovery slides", "walking shoes", "cycling shoes", "canvas sneakers"],
-        "hooks": ["tested over 500 miles", "broken in from the start", "grip that holds on wet rock",
-                  "half sizes in every width", "resoleable, not disposable", "zero break-in period"],
+        "products": {
+            "running shoes": ["cushioned for daily road miles", "breathable mesh upper", "wide fit available", "springy foam midsole"],
+            "hiking boots": ["waterproof leather upper", "ankle support on rough ground", "grip that holds on wet rock", "built for multi-day hikes"],
+            "leather loafers": ["full-grain leather", "slip-on style for the office", "cushioned insole", "resoleable construction"],
+            "trail runners": ["deep lugs for muddy trails", "rock plate underfoot", "drains fast after a stream", "grippy outsole for steep hills"],
+            "court sneakers": ["non-marking sole", "side support for quick turns", "made for tennis and pickleball", "reinforced toe"],
+            "waterproof boots": ["sealed against rain and snow", "warm fleece lining", "rubber sole for icy pavements", "pull-on heel tab"],
+            "recovery slides": ["thick soft foam", "easy on tired feet", "contoured arch support", "made for after the run"],
+            "walking shoes": ["all-day comfort on your feet", "arch support for standing shifts", "lightweight and flexible", "padded heel collar"],
+            "cycling shoes": ["stiff sole for power transfer", "works with clip-in pedals", "ventilated upper", "dial closure"],
+            "canvas sneakers": ["classic low-top canvas", "goes with everything", "machine washable", "vulcanised rubber sole"],
+        },
     },
     "electronics": {
         "brands": ["Corvid", "Nimbus Labs", "Byteform", "Aperture One", "Helix", "Quanta", "Ориго", "Pulsewave"],
-        "products": ["noise-cancelling headphones", "portable SSD", "mechanical keyboard", "4K monitor",
-                     "wireless earbuds", "USB-C hub", "e-reader", "smart display", "action camera", "power bank"],
-        "hooks": ["40-hour battery", "plug in and it just works", "firmware updates for five years",
-                  "no subscription required", "repairable by design", "ships with the cable you actually need"],
+        "products": {
+            "noise-cancelling headphones": ["blocks out aeroplane noise", "40-hour battery", "folds flat for travel", "soft over-ear cushions"],
+            "portable SSD": ["fast external backups", "up to 2 TB in your pocket", "survives a two-metre drop", "works over USB-C"],
+            "mechanical keyboard": ["tactile switches for typing", "hot-swappable keys", "solid aluminium frame", "wired or wireless"],
+            "4K monitor": ["27-inch ultra HD screen", "accurate colour for photo editing", "height-adjustable stand", "one cable to your laptop"],
+            "wireless earbuds": ["all-day battery with the case", "secure fit for workouts", "clear calls in noisy places", "sweat resistant"],
+            "USB-C hub": ["adds HDMI and card reader ports", "charges your laptop while you work", "seven ports in one", "slim aluminium body"],
+            "e-reader": ["glare-free screen for reading outside", "weeks of battery life", "holds thousands of books", "warm light for night reading"],
+            "smart display": ["video calls from the kitchen", "voice controlled timers and music", "shows your calendar", "doubles as a photo frame"],
+            "action camera": ["mounts on a helmet or handlebars", "waterproof to 10 metres", "steady 4K video", "made to film bike rides"],
+            "power bank": ["charges a phone four times", "fast charging on the go", "airline approved size", "two devices at once"],
+        },
     },
     "home_kitchen": {
         "brands": ["Hearthline", "Copperfield", "Sage & Iron", "Bramble", "Tildon", "Kettleworks", "Oro", "Fennwick"],
-        "products": ["cast iron skillet", "espresso machine", "chef's knife", "stand mixer", "air purifier",
-                     "cookware set", "electric kettle", "food processor", "dutch oven", "compost bin"],
-        "hooks": ["seasoned and ready to cook", "dishwasher safe, genuinely", "parts still sold in ten years",
-                  "quiet enough for a studio", "one appliance, not four", "lifetime sharpening included"],
+        "products": {
+            "cast iron skillet": ["pre-seasoned and naturally non-stick", "goes from stove to oven", "sears steak evenly", "lasts for generations"],
+            "espresso machine": ["cafe-style espresso at home", "built-in milk frother", "heats up in 30 seconds", "15-bar pump"],
+            "chef's knife": ["razor-sharp steel blade", "balanced for chopping", "lifetime sharpening included", "full tang handle"],
+            "stand mixer": ["kneads bread dough for you", "large bowl for baking", "ten speeds", "tilt head for easy access"],
+            "air purifier": ["removes pollen and dust", "HEPA filter for allergies", "quiet enough for a bedroom", "clears a large room"],
+            "cookware set": ["non-stick pots and pans", "oven safe to 260 degrees", "works on induction", "ten pieces with lids"],
+            "electric kettle": ["boils water in three minutes", "exact temperatures for tea", "shuts off automatically", "cordless pouring"],
+            "food processor": ["chops vegetables in seconds", "slicing and grating discs", "makes dough and dips", "dishwasher safe bowl"],
+            "dutch oven": ["enamelled cast iron", "slow cooks stews and bread", "holds heat evenly", "easy-clean interior"],
+            "compost bin": ["charcoal filter stops smells", "fits on the counter", "for kitchen food scraps", "easy to empty"],
+        },
     },
     "beauty": {
         "brands": ["Lumière Co", "Saltwater", "Vellum", "Orris", "Bloomkind", "Aster & Ash", "Petrichor", "Nuvella"],
-        "products": ["vitamin C serum", "daily sunscreen", "repair shampoo", "clay mask", "lip balm set",
-                     "retinol cream", "cleansing oil", "beard kit", "hand cream", "hair treatment oil"],
-        "hooks": ["fragrance free", "dermatologist tested", "no white cast", "works under makeup",
-                  "six-ingredient formula", "refills cost half"],
+        "products": {
+            "vitamin C serum": ["brightens dull skin", "fades dark spots", "lightweight and fast absorbing", "antioxidant formula"],
+            "daily sunscreen": ["SPF 50 with no white cast", "works under makeup", "water resistant", "fragrance free"],
+            "repair shampoo": ["strengthens damaged hair", "sulphate free", "safe for coloured hair", "mends split ends"],
+            "clay mask": ["draws out excess oil", "clears clogged pores", "gentle weekly face treatment", "rinses off easily"],
+            "lip balm set": ["heals dry cracked lips", "beeswax and shea butter", "four natural flavours", "pocket sized"],
+            "retinol cream": ["reduces fine lines and wrinkles", "anti-ageing night treatment", "gentle for beginners", "dermatologist tested"],
+            "cleansing oil": ["melts away makeup", "leaves skin soft", "no residue", "gentle on eyes"],
+            "beard kit": ["trimming scissors and comb", "softening beard oil included", "shapes and conditions", "gift boxed"],
+            "hand cream": ["heals cracked hands", "non-greasy", "shea butter formula", "absorbs in seconds"],
+            "hair treatment oil": ["tames frizz", "adds shine to dry hair", "argan oil blend", "protects from heat"],
+        },
     },
     "fitness": {
         "brands": ["Ironvale", "Repset", "Cadence", "Basecamp", "Vaulter", "Grit House", "Momentum", "Kinetik"],
-        "products": ["adjustable dumbbells", "rowing machine", "yoga mat", "resistance band set",
-                     "heart rate monitor", "kettlebell pair", "foam roller", "exercise bike", "pull-up bar", "weight vest"],
-        "hooks": ["fits under a bed", "quiet enough for apartments", "no monthly membership",
-                  "assembles in ten minutes", "used by three national teams", "rated to 300 lbs"],
+        "products": {
+            "adjustable dumbbells": ["replaces fifteen pairs of weights", "saves space in small apartments", "changes weight with a dial", "5 to 52 lbs each"],
+            "rowing machine": ["full-body cardio at home", "folds away for storage", "quiet magnetic resistance", "tracks distance and pace"],
+            "yoga mat": ["non-slip surface", "extra thick for knees", "easy to wipe clean", "carry strap included"],
+            "resistance band set": ["five strengths for home workouts", "fits in a drawer", "door anchor included", "gentle on joints"],
+            "heart rate monitor": ["tracks your pulse while training", "accurate chest strap", "syncs to your phone", "waterproof for swimming"],
+            "kettlebell pair": ["solid cast iron", "wide grip handle", "for swings and squats", "flat base"],
+            "foam roller": ["eases sore muscles", "firm textured surface", "for recovery after training", "lightweight and hollow"],
+            "exercise bike": ["quiet indoor cycling", "adjustable seat and bars", "magnetic resistance", "screen shows speed and calories"],
+            "pull-up bar": ["fits in a doorway", "no screws needed", "padded grips", "holds 300 lbs"],
+            "weight vest": ["adds load to walks and runs", "spreads weight evenly", "adjustable straps", "removable weights"],
+        },
     },
     "travel": {
         "brands": ["Waypoint", "Longitude", "Carryall", "Meridian", "Roambook", "Portage", "Tessellate", "Farside"],
-        "products": ["carry-on suitcase", "travel backpack", "packing cubes", "neck pillow",
-                     "universal adapter", "weekender bag", "compression sacks", "toiletry kit", "day pack", "luggage scale"],
-        "hooks": ["fits every major airline sizer", "wheels you can replace yourself", "one bag, ten days",
-                  "guaranteed for life", "opens flat at security", "weighs under two pounds"],
+        "products": {
+            "carry-on suitcase": ["fits overhead airline bins", "smooth spinner wheels", "hard shell", "built-in lock"],
+            "travel backpack": ["opens flat like a suitcase", "40 litres for long trips", "padded laptop sleeve", "comfortable hip belt"],
+            "packing cubes": ["keeps clothes organised in your bag", "set of six sizes", "mesh tops", "lightweight nylon"],
+            "neck pillow": ["sleep upright on long flights", "memory foam support", "washable cover", "packs down small"],
+            "universal adapter": ["plugs into sockets in 150 countries", "works in Europe, the UK and Asia", "four USB ports", "built-in fuse"],
+            "weekender bag": ["right size for two nights away", "separate shoe compartment", "waxed canvas", "carry or sling it"],
+            "compression sacks": ["halves the space clothes take", "no pump needed", "reusable", "waterproof seal"],
+            "toiletry kit": ["hangs from any hook", "leakproof lining", "pockets for every bottle", "fits airline liquid rules"],
+            "day pack": ["folds into its own pocket", "for city walks and short hikes", "water bottle pockets", "weighs under a pound"],
+            "luggage scale": ["avoids overweight bag fees", "digital display", "weighs up to 50 kg", "pocket sized"],
+        },
     },
     "finance": {
         "brands": ["Ledgerly", "Northbank", "Tallyhouse", "Seedplan", "Fairmark", "Abacus Row", "Vaultly", "Onward"],
-        "products": ["high-yield savings account", "budgeting app", "tax filing service", "credit monitoring",
-                     "index fund portfolio", "business checking", "expense tracker", "retirement planner",
-                     "invoice tool", "cash-back card"],
-        "hooks": ["no monthly fee", "set up in under five minutes", "your data is never sold",
-                  "human support, not a bot", "one flat rate", "no minimum balance"],
+        "products": {
+            "high-yield savings account": ["earn more interest on savings", "no monthly fee", "no minimum balance", "open online in minutes"],
+            "budgeting app": ["see where your money goes", "links to all your accounts", "set monthly spending limits", "bill reminders"],
+            "tax filing service": ["find every deduction you are owed", "lower your tax bill", "file online in an hour", "expert review included"],
+            "credit monitoring": ["check your credit score free", "alerts for new accounts", "identity theft protection", "monthly credit report"],
+            "index fund portfolio": ["low-cost diversified investing", "automatic rebalancing", "start with $50", "built for the long term"],
+            "business checking": ["free transfers for small businesses", "no minimum balance", "cards for your team", "connects to accounting software"],
+            "expense tracker": ["snap a photo of any receipt", "sorts spending automatically", "exports for your accountant", "mileage logging"],
+            "retirement planner": ["see when you can retire", "compares pension and savings options", "advice from real planners", "updates as you save"],
+            "invoice tool": ["send invoices to clients in a minute", "get paid online", "automatic late reminders", "free templates"],
+            "cash-back card": ["2% cash back on everything", "no annual fee", "rewards never expire", "instant virtual card"],
+        },
     },
     "gaming": {
         "brands": ["Hexbound", "Null Signal", "Ardent Play", "Tactile", "Redshift", "Coldstart", "Overclock", "Mythos"],
-        "products": ["wireless controller", "gaming headset", "capture card", "racing wheel",
-                     "streaming microphone", "gaming chair", "handheld console", "keypad", "mousepad", "gaming mouse"],
-        "hooks": ["sub-1ms latency", "works on every platform", "hot-swappable switches",
-                  "no companion app required", "drift-proof sticks", "eight-hour comfort"],
+        "products": {
+            "wireless controller": ["works with console and PC", "drift-proof sticks", "30-hour battery", "textured grips"],
+            "gaming headset": ["clear boom microphone", "surround sound for shooters", "memory foam ear cups", "works on every platform"],
+            "capture card": ["records gameplay in 4K", "stream with no lag", "plugs in over USB", "works with any console"],
+            "racing wheel": ["force feedback for sim racing", "pedals included", "clamps to a desk", "realistic 900-degree turn"],
+            "streaming microphone": ["studio sound for live streams", "one-tap mute", "plugs in over USB", "cuts keyboard noise"],
+            "gaming chair": ["adjustable lumbar support", "reclines nearly flat", "comfortable for long sessions", "padded armrests"],
+            "handheld console": ["play your library anywhere", "bright 7-inch screen", "eight-hour battery", "docks to your TV"],
+            "keypad": ["programmable macro keys", "one-handed layout", "wrist rest included", "per-key lighting"],
+            "mousepad": ["extra large desk size", "smooth low-friction surface", "stitched edges", "rubber base stays put"],
+            "gaming mouse": ["programmable side buttons", "very light at 60 grams", "accurate high-speed sensor", "braided cable"],
+        },
     },
     "pet_supplies": {
         "brands": ["Barkwell", "Thistle & Paw", "Hound House", "Mewtide", "Gentle Leash", "Fernclaw", "Pawline", "Rookery"],
-        "products": ["orthopedic dog bed", "grain-free cat food", "automatic feeder", "no-pull harness",
-                     "litter box enclosure", "chew toy bundle", "pet water fountain", "grooming kit",
-                     "training treats", "travel carrier"],
-        "hooks": ["vet formulated", "machine washable cover", "survives a determined chewer",
-                  "no plastic smell", "sized for real dogs", "quiet motor"],
+        "products": {
+            "orthopedic dog bed": ["memory foam for older dogs", "eases stiff joints", "washable cover", "sized for large breeds"],
+            "grain-free cat food": ["real chicken first ingredient", "no wheat or corn", "for sensitive stomachs", "vet formulated"],
+            "automatic feeder": ["feeds your pet on a schedule", "portion control from your phone", "battery backup", "for cats and small dogs"],
+            "no-pull harness": ["stops dogs pulling on the lead", "front clip", "padded chest", "reflective stitching"],
+            "litter box enclosure": ["hides the litter box", "traps smells", "looks like furniture", "easy to clean inside"],
+            "chew toy bundle": ["tough rubber for strong chewers", "soothes teething puppies", "six toys", "no plastic smell"],
+            "pet water fountain": ["fresh running water all day", "quiet pump", "carbon filter", "encourages cats to drink"],
+            "grooming kit": ["quiet clippers for nervous dogs", "brush and nail trimmer", "removes loose fur", "rechargeable"],
+            "training treats": ["small soft treats", "rewards good behaviour", "only five calories each", "real beef"],
+            "travel carrier": ["airline approved for cats", "mesh sides for air", "folds flat", "soft washable pad"],
+        },
     },
     "food_delivery": {
         "brands": ["Sprig Box", "Marketrun", "Thyme Table", "Pantry Line", "Fork & Ferry", "Grainhouse", "Bitewise", "Cellar Door"],
-        "products": ["weekly meal kit", "grocery delivery", "ready-made dinners", "coffee subscription",
-                     "produce box", "bakery bundle", "family meal plan", "lunch delivery",
-                     "specialty pantry crate", "smoothie kit"],
-        "hooks": ["on your doorstep by 7am", "skip any week, no charge", "sourced within 100 miles",
-                  "twenty minutes to the table", "recyclable packaging", "chef-designed menus"],
+        "products": {
+            "weekly meal kit": ["fresh ingredients and easy recipes", "cook healthy dinners in 30 minutes", "skip any week", "vegetarian options"],
+            "grocery delivery": ["fresh groceries in under an hour", "free delivery over $35", "shop your local stores", "swap items live"],
+            "ready-made dinners": ["just heat and eat", "chef-cooked meals", "no prep or washing up", "high-protein choices"],
+            "coffee subscription": ["freshly roasted beans every month", "pick your roast", "single-origin coffee", "pause any time"],
+            "produce box": ["seasonal fruit and vegetables", "from local organic farms", "delivered weekly", "less packaging"],
+            "bakery bundle": ["fresh bread and pastries", "baked that morning", "sourdough and croissants", "order by midnight"],
+            "family meal plan": ["dinners for four or more", "recipes children eat", "one weekly shopping list", "save on takeaways"],
+            "lunch delivery": ["hot lunches to your office", "order for the whole team", "salads and sandwiches", "arrives by noon"],
+            "specialty pantry crate": ["olive oil, spices and sauces", "small-batch producers", "new flavours monthly", "great as a gift"],
+            "smoothie kit": ["frozen fruit ready to blend", "vegan and dairy free", "no added sugar", "breakfast in a minute"],
+        },
     },
     "education": {
         "brands": ["Cortex Academy", "Brightpath", "Studyhall", "Lumen Learn", "Foundry", "Keystone", "Parsed", "Elevate"],
-        "products": ["data science course", "language program", "coding bootcamp", "exam prep bundle",
-                     "design certificate", "math tutoring", "public speaking workshop", "SQL intensive",
-                     "photography class", "writing seminar"],
-        "hooks": ["taught by working practitioners", "learn at your own pace", "portfolio project included",
-                  "job support for six months", "lifetime access", "small cohorts only"],
+        "products": {
+            "data science course": ["learn Python and statistics", "analyse real datasets", "no experience needed", "portfolio project included"],
+            "language program": ["speak Spanish, French or German", "live lessons with native speakers", "ten minutes a day", "for complete beginners"],
+            "coding bootcamp": ["become a web developer", "twelve-week full-time program", "job support for six months", "learn JavaScript and Python"],
+            "exam prep bundle": ["SAT and ACT practice tests", "raise your score", "video explanations", "study plan included"],
+            "design certificate": ["learn UX and graphic design", "build a portfolio", "feedback from working designers", "part-time online"],
+            "math tutoring": ["one-to-one help for your child", "algebra to calculus", "certified tutors", "homework support"],
+            "public speaking workshop": ["speak with confidence", "practise presentations live", "small groups", "personal coaching"],
+            "SQL intensive": ["learn to query databases", "write joins and reports", "practise on real data", "finish in two weeks"],
+            "photography class": ["master your camera settings", "portrait and landscape lessons", "photo editing included", "weekly assignments"],
+            "writing seminar": ["improve your essays and stories", "feedback from published authors", "weekly writing exercises", "small cohorts only"],
+        },
     },
 }
 
@@ -141,8 +236,8 @@ TEMPLATES = [
     "{brand} {product}: {offer}",
     "{offer} on {adj} {product}",
     "Meet the {adj} {brand} {product}",
-    "{brand} {product} — {hook}",
-    "{adj} {product}, {hook}",
+    "{brand} {product} — {feature}",
+    "{adj} {product}, {feature}",
 ]
 
 
@@ -173,37 +268,55 @@ NOISE_RATE = 0.15
 # placed in the first few lines of the file.
 MIN_DUP_INDEX = 100
 
+# Ad ages count back from here rather than from today, so a seed always produces
+# the same bytes.
+AS_OF = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+def synthetic_bid(rng: random.Random) -> float:
+    """Bids cluster low with a long right tail, like real CPMs."""
+    return round(min(max(rng.lognormvariate(0.9, 0.6), 0.01), 45.0), 2)
+
+
+def synthetic_created_at(rng: random.Random) -> str:
+    age_days = rng.random() ** 2 * 180  # skewed towards recent
+    return (AS_OF - timedelta(days=age_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sentence(text: str) -> str:
+    """Capitalise the first letter only: str.capitalize() would turn "SPF 50" into "Spf 50"."""
+    return text[0].upper() + text[1:]
+
 
 def build_base_record(rng: random.Random, index: int, seen_headlines: set[str]) -> dict:
+    """One ad for one product: its headline and description name the same brand
+    and product, and only describe features that product has."""
     category = rng.choice(sorted(CATEGORIES))
     parts = CATALOG[category]
 
     for _ in range(50):
+        brand = rng.choice(parts["brands"])
+        product = rng.choice(list(parts["products"]))
+        headline_feature, *features = rng.sample(parts["products"][product], 3)
         headline = rng.choice(TEMPLATES).format(
             adj=rng.choice(ADJECTIVES),
-            product=rng.choice(parts["products"]),
-            brand=rng.choice(parts["brands"]),
+            product=product,
+            brand=brand,
             offer=rng.choice(OFFERS),
-            hook=rng.choice(parts["hooks"]).capitalize(),
+            feature=sentence(headline_feature),
         )
-        if len(headline) <= 120 and headline not in seen_headlines:
+        if len(headline) <= schema.HEADLINE_MAX_LEN and headline not in seen_headlines:
             break
     else:  # pragma: no cover - astronomically unlikely with this catalog size
-        headline = f"{rng.choice(parts['products']).title()} — offer #{index}"
+        headline = f"{brand} {product} — offer #{index}"
     seen_headlines.add(headline)
 
     description = (
-        f"{rng.choice(parts['hooks']).capitalize()}. "
-        f"{rng.choice(parts['brands'])} {rng.choice(parts['products'])} "
-        f"for people who {rng.choice(['shop carefully', 'hate replacing things', 'read the spec sheet', 'want it to just work'])}. "
-        f"{rng.choice(OFFERS)}."
+        f"{sentence(features[0])}. "
+        f"{brand} {product} for people who "
+        f"{rng.choice(['shop carefully', 'hate replacing things', 'read the small print', 'want it to just work'])}. "
+        f"{sentence(features[1])}. {rng.choice(OFFERS)}."
     )
-
-    # Bids cluster low with a long right tail, like real CPMs.
-    bid = round(min(rng.lognormvariate(0.9, 0.6), 45.0), 2)
-
-    age_days = rng.random() ** 2 * 180  # skewed towards recent
-    created = datetime.now(timezone.utc) - timedelta(days=age_days)
 
     return {
         "ad_id": f"ad_{index:07d}",
@@ -211,8 +324,8 @@ def build_base_record(rng: random.Random, index: int, seen_headlines: set[str]) 
         "description": description,
         "category": category,
         "advertiser_id": f"adv_{rng.randint(1, 400):04d}",
-        "bid_cpm_usd": bid,
-        "created_at": created.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "bid_cpm_usd": synthetic_bid(rng),
+        "created_at": synthetic_created_at(rng),
     }
 
 
@@ -239,7 +352,7 @@ def inject(code: str, record: dict, rng: random.Random, source: dict | None) -> 
         record["__raw_line__"] = json.dumps(record)[: rng.randint(20, 60)]
 
     elif code == rules.E_MISSING_FIELD:
-        field = rng.choice(["headline", "category", "bid_cpm_usd", "advertiser_id", "created_at"])
+        field = rng.choice(["headline", "bid_cpm_usd", "advertiser_id", "created_at"])
         if rng.random() < 0.5:
             record.pop(field)
         else:
