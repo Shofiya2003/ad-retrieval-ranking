@@ -40,6 +40,21 @@ EXIT_INPUT_ERROR = 2
 
 SHUTDOWN_GRACE_S = 5.0
 
+# HNSW queries whose best score is under this are searched again exactly.
+# Chosen with scripts/bench_retrieval.py: at ef=64 it takes recall@10 on
+# out-of-catalog queries from 0.90 to 0.99 and in-catalog from 0.99 to 1.0, for
+# about 1% of in-catalog queries and a third of out-of-catalog ones.
+DEFAULT_EXACT_BELOW = 0.40
+
+
+def score_or_off(value: str) -> float | None:
+    if value == "off":
+        return None
+    score = float(value)
+    if not -1.0 <= score <= 1.0:
+        raise argparse.ArgumentTypeError(f"{value} is not a cosine similarity in -1..1")
+    return score
+
 
 def build_parser() -> argparse.ArgumentParser:
     defaults = HNSWConfig()
@@ -65,6 +80,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ef-construction", type=int, default=defaults.ef_construction)
     parser.add_argument("--ef-search", type=int, default=defaults.ef_search)
     parser.add_argument("--seed", type=int, default=defaults.seed)
+    parser.add_argument(
+        "--exact-below",
+        type=score_or_off,
+        default=DEFAULT_EXACT_BELOW,
+        help="search exactly when HNSW's best score is under this; 'off' to disable",
+    )
     return parser
 
 
@@ -93,7 +114,9 @@ def main(argv: list[str] | None = None) -> int:
         exact = ExactIndex(bundle.vectors)
         built = time.perf_counter()
 
-        servicer = RetrievalServicer(embedder, bundle, hnsw, exact, args.max_batch_size)
+        servicer = RetrievalServicer(
+            embedder, bundle, hnsw, exact, args.max_batch_size, args.exact_below
+        )
     except (bundle_mod.BundleError, ModelMismatchError, ValueError) as err:
         print(f"refusing to serve: {err}", file=sys.stderr)
         return EXIT_VERIFY_FAILED
@@ -120,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"index     hnsw M={config.m} efC={config.ef_construction} ef={config.ef_search}"
         f"   built in {built - model_loaded:.2f}s"
+        f"   exact fallback below {args.exact_below if args.exact_below is not None else 'off'}"
     )
     print(
         f"serving   {args.host}:{port}   {args.threads} threads   max batch {args.max_batch_size}",

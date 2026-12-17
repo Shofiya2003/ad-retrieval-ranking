@@ -8,6 +8,7 @@ servicer class on its own.
 from concurrent.futures import ThreadPoolExecutor
 
 import grpc
+import numpy as np
 import pytest
 from grpc_health.v1 import health_pb2, health_pb2_grpc
 
@@ -82,6 +83,36 @@ def test_exact_and_hnsw_agree_on_a_tiny_corpus(stub):
     hnsw = stub.Retrieve(pb.RetrieveRequest(**request))
     exact = stub.Retrieve(pb.RetrieveRequest(**request, exact=True))
     assert [h.ad_id for h in hnsw.hits] == [h.ad_id for h in exact.hits]
+
+
+class WrongIndex:
+    """An "HNSW" that always answers with the last rows, at a low score."""
+
+    kind = "hnsw"
+    config = CONFIG
+
+    def search(self, queries, k):
+        rows = np.tile(np.arange(11, 11 - k, -1), (len(queries), 1))
+        return np.full(rows.shape, 0.1, dtype=np.float32), rows
+
+
+@pytest.mark.parametrize("exact_below, want_exact", [(None, False), (0.5, True)])
+def test_low_scoring_hnsw_answers_fall_back_to_exact(loaded, fake_embedder, exact_below, want_exact):
+    servicer = RetrievalServicer(
+        fake_embedder, loaded, WrongIndex(), ExactIndex(loaded.vectors), exact_below=exact_below
+    )
+    srv, _, port = create_server(servicer, "127.0.0.1:0", threads=2)
+    srv.start()
+    try:
+        stub = retrieval_pb2_grpc.RetrievalServiceStub(grpc.insecure_channel(f"127.0.0.1:{port}"))
+        got = stub.Retrieve(pb.RetrieveRequest(query=ad_text(3), k=3))
+        exact = stub.Retrieve(pb.RetrieveRequest(query=ad_text(3), k=3, exact=True))
+    finally:
+        srv.stop(grace=None)
+    rows = [h.row for h in got.hits]
+    assert (rows == [h.row for h in exact.hits]) is want_exact
+    if not want_exact:
+        assert rows == [11, 10, 9]
 
 
 def test_query_is_cleaned_like_the_ads_were(stub):
