@@ -41,9 +41,9 @@ EXIT_INPUT_ERROR = 2
 SHUTDOWN_GRACE_S = 5.0
 
 # HNSW queries whose best score is under this are searched again exactly.
-# Chosen with scripts/bench_retrieval.py: at ef=64 it takes recall@10 on
-# out-of-catalog queries from 0.90 to 0.99 and in-catalog from 0.99 to 1.0, for
-# about 1% of in-catalog queries and a third of out-of-catalog ones.
+# From scripts/bench_retrieval.py: at ef=200 about 1% of queries with a right
+# answer in the corpus fall back, and 4% of those without. Average recall barely
+# moves; this is a net under the rare query HNSW gets badly wrong.
 DEFAULT_EXACT_BELOW = 0.40
 
 
