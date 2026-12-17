@@ -19,6 +19,9 @@ serve = [
     "hnswlib>=0.8.0",
     "protobuf>=7.36.2",
 ]
+data = [
+    "pyarrow>=26.0.1",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

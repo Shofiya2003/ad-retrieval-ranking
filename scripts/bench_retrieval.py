@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark the retrieval engine: quality, latency, throughput and memory.
+"""Benchmark the retrieval engine: HNSW recall, latency, throughput and memory.
 
     HF_HUB_OFFLINE=1 uv run python scripts/bench_retrieval.py [--out data/eval/bench.json]
 
@@ -7,23 +7,17 @@ Runs in process, on the same code the gRPC server runs (bundle loader,
 embedder, HNSWIndex, ExactIndex), so the numbers are the engine's and not
 gRPC's.
 
-Two query sets:
-  * in_catalog / out_of_catalog
-             hand-written queries, each labelled with the category a person
-             would expect and whether any product in the catalog answers it.
-             Small, but realistic in wording.
-  * headline headlines of 2,000 sampled ads, labelled with that ad's category.
-             Large enough for stable recall numbers. The corpus vector is
-             headline + description, so the query vector is not the ad's own
-             vector, except for ads with no description.
+Quality here means ANN fidelity: how much of exact search's top k HNSW finds.
+That is what the HNSW settings change. Whether the ads found are any GOOD is
+the embedding model's doing, and scripts/eval_relevance.py measures it.
 
-Two kinds of quality:
-  * ANN fidelity  HNSW against exact search: recall@k, and MRR of the true
-                  nearest neighbour. This is what HNSW settings change.
-  * relevance     against category labels: precision@k and MRR of the first
-                  ad in the expected category, for exact and HNSW. This is
-                  bounded by the embedding model, not the index. For the
-                  headline set the query's own ad is left out.
+Query sets:
+  * esci      real shopping queries whose labelled products are in the corpus
+  * unseen    real shopping queries whose labelled products are not
+  * product   hand-written queries a generated ad answers
+  * other     hand-written queries no generated ad answers
+  * headline  headlines of 2,000 sampled ads. Close to an ad by construction,
+              so the easiest set.
 """
 
 from __future__ import annotations
@@ -48,108 +42,139 @@ import torch  # noqa: E402
 
 from ingestion.embedder import load_embedder  # noqa: E402
 from retrieval import bundle as bundle_mod  # noqa: E402
+from retrieval.__main__ import DEFAULT_EXACT_BELOW  # noqa: E402
 from retrieval.index import ExactIndex, HNSWConfig, HNSWIndex, search_with_fallback  # noqa: E402
 
-# Hand-written queries, labelled with the category a person would expect and
-# whether the catalog has a product that answers them. The generator's catalog
-# is about ten products per category (scripts/generate_raw_ads.py), so many
-# natural queries ask for something no ad sells. Those are kept: real users ask
-# them too. But they measure something else -- what we return when nothing is
-# right -- so they are scored separately from queries that have a right answer.
-IN, OUT = True, False
-TEXT_QUERIES: list[tuple[str, str, bool]] = [
-    # apparel: merino sweater, linen shirt, rain shell, chinos, wool coat, denim jacket,
-    # thermal base layer, packable parka, oxford shirt, knit cardigan
-    ("warm waterproof jacket for winter", "apparel", IN), ("linen shirts for summer", "apparel", IN),
-    ("slim fit chinos for work", "apparel", IN), ("cozy wool sweater", "apparel", IN),
-    ("rain coat with a hood", "apparel", IN), ("thermal base layer for skiing", "apparel", IN),
-    ("denim jacket", "apparel", IN), ("button down oxford shirt", "apparel", IN),
-    ("plus size dresses", "apparel", OUT), ("basic white t-shirts in bulk", "apparel", OUT),
-    # footwear: running shoes, hiking boots, loafers, trail runners, court sneakers,
-    # waterproof boots, recovery slides, walking shoes, cycling shoes, canvas sneakers
-    ("trail running shoes with good grip", "footwear", IN),
-    ("comfortable shoes for standing all day", "footwear", IN),
-    ("leather boots for men", "footwear", IN), ("waterproof hiking boots", "footwear", IN),
-    ("wide fit running shoes", "footwear", IN), ("leather loafers for the office", "footwear", IN),
-    ("kids sneakers that light up", "footwear", OUT), ("high heels that don't hurt", "footwear", OUT),
-    ("slip-on sandals for the beach", "footwear", OUT),
-    # electronics: ANC headphones, portable SSD, mechanical keyboard, 4K monitor, earbuds,
-    # USB-C hub, e-reader, smart display, action camera, power bank
-    ("noise cancelling headphones for flights", "electronics", IN), ("cheap 4k monitor", "electronics", IN),
-    ("wireless earbuds with long battery", "electronics", IN), ("portable power bank", "electronics", IN),
-    ("external ssd for backups", "electronics", IN), ("kindle style e-reader", "electronics", IN),
-    ("camera to film my bike rides", "electronics", IN), ("mechanical keyboard for typing", "electronics", IN),
-    ("bluetooth speaker for the shower", "electronics", OUT), ("laptop for college students", "electronics", OUT),
-    ("smart home security camera", "electronics", OUT), ("fast phone charger", "electronics", OUT),
-    # home_kitchen: cast iron skillet, espresso machine, chef's knife, stand mixer, air purifier,
-    # cookware set, electric kettle, food processor, dutch oven, compost bin
-    ("home espresso machine", "home_kitchen", IN), ("non-stick frying pan", "home_kitchen", IN),
-    ("sharp chef knife", "home_kitchen", IN), ("stand mixer for baking bread", "home_kitchen", IN),
-    ("air purifier for allergies", "home_kitchen", IN), ("electric kettle for tea", "home_kitchen", IN),
-    ("air fryer for a family", "home_kitchen", OUT), ("robot vacuum for pet hair", "home_kitchen", OUT),
-    ("memory foam pillow", "home_kitchen", OUT), ("blender for smoothies", "home_kitchen", OUT),
-    ("storage containers for the pantry", "home_kitchen", OUT),
-    # beauty: vitamin C serum, sunscreen, repair shampoo, clay mask, lip balm, retinol cream,
-    # cleansing oil, beard kit, hand cream, hair treatment oil
-    ("sunscreen that doesn't leave a white cast", "beauty", IN), ("anti aging serum", "beauty", IN),
-    ("shampoo for damaged hair", "beauty", IN), ("beard grooming kit", "beauty", IN),
-    ("clay face mask", "beauty", IN), ("hand cream for cracked skin", "beauty", IN),
-    ("vegan lipstick", "beauty", OUT), ("long lasting perfume", "beauty", OUT),
-    ("hair dryer that reduces frizz", "beauty", OUT),
-    # fitness: adjustable dumbbells, rowing machine, yoga mat, resistance bands, heart rate
-    # monitor, kettlebells, foam roller, exercise bike, pull-up bar, weight vest
-    ("weights I can use in a small apartment", "fitness", IN), ("yoga mat that doesn't slip", "fitness", IN),
-    ("resistance bands for home workouts", "fitness", IN), ("fitness tracker watch", "fitness", IN),
-    ("rowing machine for home", "fitness", IN), ("foam roller for sore muscles", "fitness", IN),
-    ("gym membership near me", "fitness", OUT), ("protein powder for muscle gain", "fitness", OUT),
-    ("online personal trainer", "fitness", OUT), ("foldable treadmill", "fitness", OUT),
-    # travel: carry-on suitcase, travel backpack, packing cubes, neck pillow, universal adapter,
-    # weekender bag, compression sacks, toiletry kit, day pack, luggage scale
-    ("carry on suitcase", "travel", IN), ("packing cubes for a long trip", "travel", IN),
-    ("plug adapter for europe", "travel", IN), ("backpack for backpacking trips", "travel", IN),
-    ("pillow for long flights", "travel", IN), ("weekend bag", "travel", IN),
-    ("cheap flights to europe", "travel", OUT), ("beach resort all inclusive", "travel", OUT),
-    ("hotel deals for the weekend", "travel", OUT), ("travel insurance for a family trip", "travel", OUT),
-    ("rent a car at the airport", "travel", OUT), ("guided tours in japan", "travel", OUT),
-    # finance: savings account, budgeting app, tax filing, credit monitoring, index funds,
-    # business checking, expense tracker, retirement planner, invoice tool, cash-back card
-    ("how do I lower my tax bill", "finance", IN), ("high yield savings account", "finance", IN),
-    ("credit card with cash back", "finance", IN), ("invest in index funds", "finance", IN),
-    ("budgeting app", "finance", IN), ("retirement planning advice", "finance", IN),
-    ("send invoices to clients", "finance", IN), ("check my credit score", "finance", IN),
-    ("refinance my mortgage", "finance", OUT), ("personal loan with low interest", "finance", OUT),
-    # gaming: controller, headset, capture card, racing wheel, streaming mic, gaming chair,
-    # handheld console, keypad, mousepad, gaming mouse
-    ("gaming chair with lumbar support", "gaming", IN), ("controller for my console", "gaming", IN),
-    ("gaming headset with mic", "gaming", IN), ("racing wheel for sim games", "gaming", IN),
-    ("microphone for streaming", "gaming", IN), ("gaming mouse with side buttons", "gaming", IN),
-    ("new open world video game", "gaming", OUT), ("multiplayer shooter on pc", "gaming", OUT),
-    ("strategy games for mobile", "gaming", OUT), ("graphics card upgrade", "gaming", OUT),
-    # pet_supplies: orthopedic dog bed, grain-free cat food, automatic feeder, no-pull harness,
-    # litter box enclosure, chew toys, water fountain, grooming kit, training treats, travel carrier
-    ("orthopedic bed for an old dog", "pet_supplies", IN), ("grain free cat food", "pet_supplies", IN),
-    ("litter box that hides the smell", "pet_supplies", IN), ("chew toys for puppies", "pet_supplies", IN),
-    ("automatic pet feeder", "pet_supplies", IN), ("harness for a dog that pulls", "pet_supplies", IN),
-    ("flea treatment for dogs", "pet_supplies", OUT), ("cat scratching post", "pet_supplies", OUT),
-    # food_delivery: meal kit, grocery delivery, ready-made dinners, coffee subscription,
-    # produce box, bakery bundle, family meal plan, lunch delivery, pantry crate, smoothie kit
-    ("healthy meal kit subscription", "food_delivery", IN), ("free delivery on groceries", "food_delivery", IN),
-    ("vegan meals delivered weekly", "food_delivery", IN), ("lunch delivery to the office", "food_delivery", IN),
-    ("fresh groceries delivered in an hour", "food_delivery", IN),
-    ("coffee beans subscription", "food_delivery", IN),
-    ("pizza delivered tonight", "food_delivery", OUT), ("order sushi near me", "food_delivery", OUT),
-    ("late night food delivery", "food_delivery", OUT),
-    # education: data science course, language program, coding bootcamp, exam prep, design
-    # certificate, math tutoring, public speaking, SQL intensive, photography class, writing seminar
-    ("learn python for data analysis", "education", IN), ("spanish lessons for beginners", "education", IN),
-    ("sat test prep", "education", IN), ("coding bootcamp", "education", IN),
-    ("math tutor for my kid", "education", IN), ("learn sql", "education", IN),
-    ("online mba program", "education", OUT), ("learn to play guitar online", "education", OUT),
-    ("certificate in project management", "education", OUT),
+# Hand-written queries, each with the generated products that answer it.
+# scripts/eval_relevance.py checks retrieval against these.
+PRODUCT_QUERIES: list[tuple[str, list[str]]] = [
+    ("warm waterproof jacket for winter", ["packable parka"]),
+    ("linen shirts for summer", ["linen shirt"]),
+    ("slim fit chinos for work", ["chino trousers"]),
+    ("cozy wool sweater", ["merino sweater", "knit cardigan"]),
+    ("rain coat with a hood", ["rain shell"]),
+    ("thermal base layer for skiing", ["thermal base layer"]),
+    ("denim jacket", ["denim jacket"]),
+    ("button down oxford shirt", ["oxford shirt"]),
+    ("trail running shoes with good grip", ["trail runners"]),
+    ("comfortable shoes for standing all day", ["walking shoes"]),
+    ("leather boots for men", ["hiking boots"]),
+    ("waterproof hiking boots", ["hiking boots"]),
+    ("wide fit running shoes", ["running shoes"]),
+    ("leather loafers for the office", ["leather loafers"]),
+    ("noise cancelling headphones for flights", ["noise-cancelling headphones"]),
+    ("cheap 4k monitor", ["4K monitor"]),
+    ("wireless earbuds with long battery", ["wireless earbuds"]),
+    ("portable power bank", ["power bank"]),
+    ("external ssd for backups", ["portable SSD"]),
+    ("kindle style e-reader", ["e-reader"]),
+    ("camera to film my bike rides", ["action camera"]),
+    ("mechanical keyboard for typing", ["mechanical keyboard"]),
+    ("home espresso machine", ["espresso machine"]),
+    ("non-stick frying pan", ["cast iron skillet", "cookware set"]),
+    ("sharp chef knife", ["chef's knife"]),
+    ("stand mixer for baking bread", ["stand mixer"]),
+    ("air purifier for allergies", ["air purifier"]),
+    ("electric kettle for tea", ["electric kettle"]),
+    ("sunscreen that doesn't leave a white cast", ["daily sunscreen"]),
+    ("anti aging serum", ["retinol cream", "vitamin C serum"]),
+    ("shampoo for damaged hair", ["repair shampoo"]),
+    ("beard grooming kit", ["beard kit"]),
+    ("clay face mask", ["clay mask"]),
+    ("hand cream for cracked skin", ["hand cream"]),
+    ("weights I can use in a small apartment", ["adjustable dumbbells"]),
+    ("yoga mat that doesn't slip", ["yoga mat"]),
+    ("resistance bands for home workouts", ["resistance band set"]),
+    ("fitness tracker watch", ["heart rate monitor"]),
+    ("rowing machine for home", ["rowing machine"]),
+    ("foam roller for sore muscles", ["foam roller"]),
+    ("carry on suitcase", ["carry-on suitcase"]),
+    ("packing cubes for a long trip", ["packing cubes"]),
+    ("plug adapter for europe", ["universal adapter"]),
+    ("backpack for backpacking trips", ["travel backpack"]),
+    ("pillow for long flights", ["neck pillow"]),
+    ("weekend bag", ["weekender bag"]),
+    ("how do I lower my tax bill", ["tax filing service"]),
+    ("high yield savings account", ["high-yield savings account"]),
+    ("credit card with cash back", ["cash-back card"]),
+    ("invest in index funds", ["index fund portfolio"]),
+    ("budgeting app", ["budgeting app"]),
+    ("retirement planning advice", ["retirement planner"]),
+    ("send invoices to clients", ["invoice tool"]),
+    ("check my credit score", ["credit monitoring"]),
+    ("gaming chair with lumbar support", ["gaming chair"]),
+    ("controller for my console", ["wireless controller"]),
+    ("gaming headset with mic", ["gaming headset"]),
+    ("racing wheel for sim games", ["racing wheel"]),
+    ("microphone for streaming", ["streaming microphone"]),
+    ("gaming mouse with side buttons", ["gaming mouse"]),
+    ("orthopedic bed for an old dog", ["orthopedic dog bed"]),
+    ("grain free cat food", ["grain-free cat food"]),
+    ("litter box that hides the smell", ["litter box enclosure"]),
+    ("chew toys for puppies", ["chew toy bundle"]),
+    ("automatic pet feeder", ["automatic feeder"]),
+    ("harness for a dog that pulls", ["no-pull harness"]),
+    ("healthy meal kit subscription", ["weekly meal kit"]),
+    ("free delivery on groceries", ["grocery delivery"]),
+    ("vegan meals delivered weekly", ["weekly meal kit", "ready-made dinners"]),
+    ("lunch delivery to the office", ["lunch delivery"]),
+    ("fresh groceries delivered in an hour", ["grocery delivery"]),
+    ("coffee beans subscription", ["coffee subscription"]),
+    ("learn python for data analysis", ["data science course"]),
+    ("spanish lessons for beginners", ["language program"]),
+    ("sat test prep", ["exam prep bundle"]),
+    ("coding bootcamp", ["coding bootcamp"]),
+    ("math tutor for my kid", ["math tutoring"]),
+    ("learn sql", ["SQL intensive"]),
+]
+
+# Hand-written queries no generated ad answers. An ESCI product may.
+OTHER_QUERIES: list[str] = [
+    "plus size dresses",
+    "basic white t-shirts in bulk",
+    "kids sneakers that light up",
+    "high heels that don't hurt",
+    "slip-on sandals for the beach",
+    "bluetooth speaker for the shower",
+    "laptop for college students",
+    "smart home security camera",
+    "fast phone charger",
+    "air fryer for a family",
+    "robot vacuum for pet hair",
+    "memory foam pillow",
+    "blender for smoothies",
+    "storage containers for the pantry",
+    "vegan lipstick",
+    "long lasting perfume",
+    "hair dryer that reduces frizz",
+    "gym membership near me",
+    "protein powder for muscle gain",
+    "online personal trainer",
+    "foldable treadmill",
+    "cheap flights to europe",
+    "beach resort all inclusive",
+    "hotel deals for the weekend",
+    "travel insurance for a family trip",
+    "rent a car at the airport",
+    "guided tours in japan",
+    "refinance my mortgage",
+    "personal loan with low interest",
+    "new open world video game",
+    "multiplayer shooter on pc",
+    "strategy games for mobile",
+    "graphics card upgrade",
+    "flea treatment for dogs",
+    "cat scratching post",
+    "pizza delivered tonight",
+    "order sushi near me",
+    "late night food delivery",
+    "online mba program",
+    "learn to play guitar online",
+    "certificate in project management",
 ]
 
 KS = (1, 10, 100)
-EF_SWEEP = (16, 32, 64, 100, 128, 200, 300, 500)
+EF_SWEEP = (32, 64, 100, 128, 200, 300)
 FALLBACK_SWEEP = (None, 0.35, 0.40, 0.45, 0.50)
 
 
@@ -199,34 +224,8 @@ def exact_topk(exact: ExactIndex, q: np.ndarray, k: int, chunk: int = 256) -> np
     return np.vstack([exact.search(q[i : i + chunk], k)[1] for i in range(0, len(q), chunk)])
 
 
-def ann_fidelity(hnsw_rows: np.ndarray, exact_rows: np.ndarray) -> dict:
-    out = {}
-    for k in KS:
-        hits = [len(set(h[:k]) & set(e[:k])) / k for h, e in zip(hnsw_rows, exact_rows)]
-        out[f"recall@{k}"] = statistics.fmean(hits)
-        out[f"min_recall@{k}"] = min(hits)
-    # Where does the true nearest neighbour land in the HNSW list?
-    rr = []
-    for h, e in zip(hnsw_rows, exact_rows):
-        where = np.flatnonzero(h == e[0])
-        rr.append(1.0 / (where[0] + 1) if len(where) else 0.0)
-    out["mrr_true_nn"] = statistics.fmean(rr)
-    return out
-
-
-def relevance(rows: np.ndarray, labels: list[str], cats: np.ndarray, exclude: list[int | None]) -> dict:
-    precision = {k: [] for k in (1, 10, 100)}
-    rr = []
-    for r, label, skip in zip(rows, labels, exclude):
-        r = [x for x in r if x != skip]
-        rel = [cats[x] == label for x in r]
-        for k in precision:
-            precision[k].append(sum(rel[:k]) / k)
-        first = next((i for i, ok in enumerate(rel) if ok), None)
-        rr.append(0.0 if first is None else 1.0 / (first + 1))
-    out = {f"precision@{k}": statistics.fmean(v) for k, v in precision.items()}
-    out["mrr"] = statistics.fmean(rr)
-    return out
+def recall(rows: np.ndarray, exact_rows: np.ndarray, k: int) -> list[float]:
+    return [len(set(h[:k]) & set(e[:k])) / k for h, e in zip(rows, exact_rows)]
 
 
 def timed_each(fn, items) -> list[float]:
@@ -265,6 +264,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=Path("data/published"))
     parser.add_argument("--headline-queries", type=int, default=2000)
+    parser.add_argument("--esci-queries", type=Path, default=Path("data/eval/esci_queries.json"))
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--out", type=Path, default=Path("data/eval/bench.json"))
     args = parser.parse_args()
@@ -281,7 +281,6 @@ def main() -> int:
     mem["maxrss_after_model_mb"] = maxrss_mb()
 
     ads = [json.loads(line) for line in (b.path / b.manifest["ads"]["file"]).open()]
-    cats = np.array([a["category"] for a in ads])
 
     # Embedding memory per query: the high-water mark a batch of 256 adds over
     # the warm model. Done before anything else can raise the high-water mark.
@@ -300,46 +299,51 @@ def main() -> int:
     exact = ExactIndex(b.vectors)
 
     # ---- queries
-    text_vecs = embedder.encode([q for q, _, _ in TEXT_QUERIES], batch_size=64)
-    head_vecs = embedder.encode(head_texts, batch_size=64)
-    in_cat = np.array([inside for _, _, inside in TEXT_QUERIES])
-    text_labels = np.array([c for _, c, _ in TEXT_QUERIES])
-    sets = {
-        "in_catalog": (text_vecs[in_cat], list(text_labels[in_cat]), [None] * int(in_cat.sum())),
-        "out_of_catalog": (text_vecs[~in_cat], list(text_labels[~in_cat]), [None] * int((~in_cat).sum())),
-        "headline": (head_vecs, [ads[r]["category"] for r in sample_rows], sample_rows),
+    esci = json.loads(args.esci_queries.read_text())
+    texts = {
+        "esci": [q["query"] for q in esci["queries"]],
+        "unseen": [q["query"] for q in esci["unseen"]],
+        "product": [q for q, _ in PRODUCT_QUERIES],
+        "other": OTHER_QUERIES,
+        "headline": head_texts,
     }
+    sets = {name: embedder.encode(t, batch_size=64) for name, t in texts.items()}
 
-    # ---- quality
+    # ---- quality, at the default settings. Each k is its own search: hnswlib
+    # searches with a beam of max(ef, k), so the top 10 of a k=100 search is
+    # better than what a k=10 search returns.
+    exact_rows = {name: exact_topk(exact, vecs, max(KS)) for name, vecs in sets.items()}
     quality = {}
-    kmax = max(KS) + 1  # +1 so the headline set still has 100 after dropping its own ad
-    exact_rows = {}
-    for name, (vecs, labels, exclude) in sets.items():
-        ex = exact_topk(exact, vecs, kmax)
-        exact_rows[name] = ex
-        hn = hnsw.search(vecs, kmax)[1]
-        quality[name] = {
-            "queries": len(vecs),
-            "ann": ann_fidelity(hn[:, :100], ex[:, :100]),
-            "relevance_exact": relevance(ex, labels, cats, exclude),
-            "relevance_hnsw": relevance(hn, labels, cats, exclude),
-        }
+    for name, vecs in sets.items():
+        quality[name] = {"queries": len(vecs)}
+        for below in (None, DEFAULT_EXACT_BELOW):
+            out = {}
+            for k in KS:
+                _, rows, n = search_with_fallback(hnsw, exact, vecs, k, below)
+                per_query = recall(rows, exact_rows[name], k)
+                out[f"recall@{k}"] = statistics.fmean(per_query)
+                out[f"min_recall@{k}"] = min(per_query)
+                out["fallback_rate"] = n / len(vecs)
+            quality[name]["hnsw" if below is None else f"fallback_{below}"] = out
     report["quality"] = quality
 
     # ---- latency (single thread, one query per call, k=10 and k=100)
-    all_vecs = np.vstack([text_vecs, head_vecs])
+    all_vecs = np.vstack([sets["esci"][:1500], sets["unseen"][:500]])
     singles = [all_vecs[i : i + 1] for i in range(len(all_vecs))]
     for s in singles[:200]:
         hnsw.search(s, 10)
     latency = {
         "hnsw_k10": lat_summary(timed_each(lambda q: hnsw.search(q, 10), singles)),
         "hnsw_k100": lat_summary(timed_each(lambda q: hnsw.search(q, 100), singles)),
+        "fallback_k100": lat_summary(
+            timed_each(lambda q: search_with_fallback(hnsw, exact, q, 100, DEFAULT_EXACT_BELOW), singles)
+        ),
         "exact_k10": lat_summary(timed_each(lambda q: exact.search(q, 10), singles[:500])),
     }
     batch32 = [all_vecs[i : i + 32] for i in range(0, len(all_vecs) - 31, 32)]
     per_batch = timed_each(lambda q: hnsw.search(q, 10), batch32)
     latency["hnsw_k10_batch32_per_query_us"] = statistics.fmean(per_batch) / 32 * 1e6
-    embed_texts = [q for q, _, _ in TEXT_QUERIES] + head_texts[:200 - len(TEXT_QUERIES)]
+    embed_texts = texts["esci"][:200]
     latency["embed_batch1"] = lat_summary(
         timed_each(lambda t: embedder.encode([t], batch_size=1), embed_texts)
     )
@@ -352,13 +356,10 @@ def main() -> int:
     )
     report["latency"] = latency
 
-    # ---- ef_search x exact fallback sweep (k=10), on the same graph.
+    # ---- ef_search x exact fallback sweep, on the same graph.
     # Cost is measured both ways the server runs: one query per call, and a
     # batch of 32 in one call on one thread (what RetrieveBatch does), per query.
-    def recall10(rows, ex):
-        return statistics.fmean(len(set(h[:10]) & set(e[:10])) / 10 for h, e in zip(rows, ex))
-
-    probe = np.vstack([text_vecs, head_vecs[:500]])
+    probe = np.vstack([sets["esci"][:400], sets["unseen"][:200]])
     probe_singles = [probe[i : i + 1] for i in range(len(probe))]
     probe_b32 = [probe[i : i + 32] for i in range(0, len(probe) - 31, 32)]
 
@@ -373,9 +374,10 @@ def main() -> int:
         hnsw._index.set_ef(ef)
         for below in FALLBACK_SWEEP:
             row = {"ef": ef, "exact_below": below}
-            for name, (vecs, _, _) in sets.items():
-                _, rows, n = search_with_fallback(hnsw, exact, vecs, 10, below)
-                row[f"recall@10_{name}"] = recall10(rows, exact_rows[name])
+            for name, vecs in sets.items():
+                for k in (10, 100):
+                    _, rows, n = search_with_fallback(hnsw, exact, vecs, k, below)
+                    row[f"recall@{k}_{name}"] = statistics.fmean(recall(rows, exact_rows[name], k))
                 row[f"fallback_rate_{name}"] = n / len(vecs)
             row.update(cost(lambda q: search_with_fallback(hnsw, exact, q, 10, below)))
             sweep.append(row)
