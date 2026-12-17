@@ -9,7 +9,7 @@ import (
 
 // Fake answers without calling Python: k made-up ads whose ids depend only on
 // the query, so the same query always gets the same answer. It stands in for
-// the real ranker until the gRPC client exists, and in tests.
+// the real ranker in tests and when running the API without replicas.
 type Fake struct {
 	// Latency is how long each call takes, to exercise deadlines.
 	Latency time.Duration
@@ -34,9 +34,14 @@ func (f Fake) Rank(ctx context.Context, req Request) (Response, error) {
 
 	ads := make([]Ad, req.K)
 	for i := range ads {
+		similarity := 1 - float32(i)/float32(req.K+1) // strictly decreasing, best first
 		ads[i] = Ad{
-			AdID:  fmt.Sprintf("fake-%08x-%03d", seed, i),
-			Score: 1 - float32(i)/float32(req.K+1), // strictly decreasing, best first
+			AdID:         fmt.Sprintf("fake-%08x-%03d", seed, i),
+			Score:        float64(similarity), // similarity x a bid of 1
+			Similarity:   similarity,
+			BidCPMUSD:    1,
+			Category:     "fake",
+			AdvertiserID: "fake",
 		}
 	}
 	return Response{BundleVersion: FakeBundleVersion, Ads: ads}, nil

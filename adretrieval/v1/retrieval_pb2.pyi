@@ -18,14 +18,20 @@ class RetrieveRequest(_message.Message):
     def __init__(self, query: _Optional[str] = ..., k: _Optional[int] = ..., exact: _Optional[bool] = ...) -> None: ...
 
 class Hit(_message.Message):
-    __slots__ = ("ad_id", "row", "score")
+    __slots__ = ("ad_id", "row", "score", "bid_cpm_usd", "category", "advertiser_id")
     AD_ID_FIELD_NUMBER: _ClassVar[int]
     ROW_FIELD_NUMBER: _ClassVar[int]
     SCORE_FIELD_NUMBER: _ClassVar[int]
+    BID_CPM_USD_FIELD_NUMBER: _ClassVar[int]
+    CATEGORY_FIELD_NUMBER: _ClassVar[int]
+    ADVERTISER_ID_FIELD_NUMBER: _ClassVar[int]
     ad_id: str
     row: int
     score: float
-    def __init__(self, ad_id: _Optional[str] = ..., row: _Optional[int] = ..., score: _Optional[float] = ...) -> None: ...
+    bid_cpm_usd: float
+    category: str
+    advertiser_id: str
+    def __init__(self, ad_id: _Optional[str] = ..., row: _Optional[int] = ..., score: _Optional[float] = ..., bid_cpm_usd: _Optional[float] = ..., category: _Optional[str] = ..., advertiser_id: _Optional[str] = ...) -> None: ...
 
 class RetrieveResponse(_message.Message):
     __slots__ = ("hits", "bundle_version", "embed_us", "search_us", "total_us")

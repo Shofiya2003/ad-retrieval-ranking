@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"strings"
 	"sync"
@@ -73,7 +74,10 @@ func (f *fakeReplica) RetrieveBatch(ctx context.Context, req *retrievalv1.Retrie
 			r.Error = &retrievalv1.QueryError{Code: retrievalv1.QueryError_EMPTY_QUERY, Message: "query is empty"}
 		} else {
 			for j := 0; j < int(q.GetK()); j++ {
-				r.Hits = append(r.Hits, &retrievalv1.Hit{AdId: fmt.Sprintf("ad-%s-%d", q.GetQuery(), j), Score: 1 - float32(j)/10})
+				r.Hits = append(r.Hits, &retrievalv1.Hit{
+					AdId: fmt.Sprintf("ad-%s-%d", q.GetQuery(), j), Score: 1 - float32(j)/10,
+					BidCpmUsd: float64(j) + 0.5, Category: "footwear", AdvertiserId: fmt.Sprintf("adv-%d", j),
+				})
 			}
 		}
 		resp.Results = append(resp.Results, r)
@@ -403,6 +407,30 @@ func TestDialAllConnectsToEveryReplica(t *testing.T) {
 	}
 }
 
+func TestHitsCarryWhatTheRankerNeeds(t *testing.T) {
+	c := dial(t, serve(t, newFakeReplica(), "py-1"))
+	results, _, err := c.RetrieveBatch(context.Background(), queries("shoes"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := rank.Ad{AdID: "ad-shoes-1", Similarity: 0.9, BidCPMUSD: 1.5, Category: "footwear", AdvertiserID: "adv-1"}
+	if got := results[0].Ads[1]; got != want {
+		t.Errorf("ad = %+v, want %+v", got, want)
+	}
+}
+
+// 0 is what an older replica, without the bid field, looks like.
+func TestHitsWithoutAUsableBidFailTheBatch(t *testing.T) {
+	for _, bid := range []float64{0, -1, math.NaN(), math.Inf(1)} {
+		f := newFakeReplica()
+		f.mutate = func(r *retrievalv1.RetrieveBatchResponse) { r.Results[1].Hits[1].BidCpmUsd = bid }
+		c := dial(t, serve(t, f, "py-1"))
+		if _, _, err := c.RetrieveBatch(context.Background(), queries("shoes", "tax"), false); !errors.Is(err, ErrInvalidBid) {
+			t.Errorf("bid %v: err = %v, want ErrInvalidBid", bid, err)
+		}
+	}
+}
+
 func TestUnbatchedSpreadsRequestsAcrossReplicas(t *testing.T) {
 	a, b := newFakeReplica(), newFakeReplica()
 	clients := []*Client{dial(t, serve(t, a, "py-1")), dial(t, serve(t, b, "py-2"))}
@@ -411,7 +439,7 @@ func TestUnbatchedSpreadsRequestsAcrossReplicas(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 10; i++ {
-		resp, err := u.Rank(context.Background(), rank.Request{ID: fmt.Sprint(i), Query: "shoes", K: 3})
+		resp, err := u.Retrieve(context.Background(), rank.Request{ID: fmt.Sprint(i), Query: "shoes", K: 3})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -431,7 +459,7 @@ func TestUnbatchedSpreadsRequestsAcrossReplicas(t *testing.T) {
 
 func TestUnbatchedPassesOnAPerQueryRejection(t *testing.T) {
 	u, _ := NewUnbatched([]*Client{dial(t, serve(t, newFakeReplica(), "py-1"))})
-	_, err := u.Rank(context.Background(), rank.Request{ID: "1", Query: "", K: 3})
+	_, err := u.Retrieve(context.Background(), rank.Request{ID: "1", Query: "", K: 3})
 	var invalid *rank.InvalidQueryError
 	if !errors.As(err, &invalid) {
 		t.Fatalf("err = %v, want InvalidQueryError", err)

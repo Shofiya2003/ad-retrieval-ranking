@@ -7,7 +7,8 @@
 // retrieval.startup_timeout for replicas that are still building their index.
 // It only reports ready once that has passed.
 //
-// Requests go through the batcher, which groups concurrent requests into one
+// Each request retrieves candidates and ranks them by similarity x bid.
+// Retrieval goes through the batcher, which groups concurrent requests into one
 // RetrieveBatch call per free replica slot. -unbatched sends one RPC per
 // request instead (the baseline to compare against), and -fake answers from
 // made-up data without any replica.
@@ -30,6 +31,7 @@ import (
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/batch"
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/config"
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/rank"
+	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/ranking"
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/retrieval"
 )
 
@@ -82,9 +84,10 @@ func run() error {
 			log.Info("replica ready", "replica", c.Name(), "bundle_version", info.BundleVersion,
 				"model", info.ModelName, "ads", info.AdCount, "max_batch_size", info.MaxBatchSize)
 		}
+		var retriever rank.Retriever
 		if *unbatched {
 			log.Warn("batching is off: one RPC per request")
-			if ranker, err = retrieval.NewUnbatched(clients); err != nil {
+			if retriever, err = retrieval.NewUnbatched(clients); err != nil {
 				return err
 			}
 		} else {
@@ -108,8 +111,11 @@ func run() error {
 				log.Info("batcher stopped", "batches", s.Batches, "queries", s.Queries,
 					"retried", s.Retried, "expired", s.Expired, "rejected", s.Rejected, "unavailable", s.Unavailable)
 			}()
-			ranker = batcher
+			retriever = batcher
 			timings = batcher
+		}
+		if ranker, err = ranking.New(retriever, cfg.Ranking); err != nil {
+			return err
 		}
 	}
 

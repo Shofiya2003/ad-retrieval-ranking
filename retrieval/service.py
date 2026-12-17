@@ -21,6 +21,7 @@ from grpc_health.v1 import health, health_pb2, health_pb2_grpc
 from adretrieval.v1 import retrieval_pb2, retrieval_pb2_grpc
 from ingestion.clean import clean_text
 from ingestion.embedder import Embedder
+from retrieval.ads import AdStore
 from retrieval.bundle import Bundle
 from retrieval.index import ExactIndex, HNSWIndex, search_with_fallback
 
@@ -52,9 +53,13 @@ class RetrievalServicer(retrieval_pb2_grpc.RetrievalServiceServicer):
         exact: ExactIndex,
         max_batch_size: int = DEFAULT_MAX_BATCH_SIZE,
         exact_below: float | None = None,
+        ads: AdStore | None = None,
     ) -> None:
         """exact_below: an HNSW query whose best score is under this is
-        searched again exactly (see index.search_with_fallback). None: never."""
+        searched again exactly (see index.search_with_fallback). None: never.
+
+        ads: where each hit's bid, category and advertiser come from. None:
+        the bundle."""
         if max_batch_size < 1:
             raise ValueError(f"max_batch_size must be at least 1, got {max_batch_size}")
         # Query vectors from a different model than the ad vectors give
@@ -69,6 +74,7 @@ class RetrievalServicer(retrieval_pb2_grpc.RetrievalServiceServicer):
         self._exact = exact
         self._max_batch_size = max_batch_size
         self._exact_below = exact_below
+        self._ads: AdStore = bundle.ads if ads is None else ads
 
     def Retrieve(self, request, context):
         entered = time.perf_counter()
@@ -163,10 +169,20 @@ class RetrievalServicer(retrieval_pb2_grpc.RetrievalServiceServicer):
         ad_ids = self._bundle.ad_ids
         for j, i in enumerate(positions):
             k = queries[i][1]
+            # Plain ints and floats: much cheaper to loop over than numpy scalars.
+            hit_rows = rows[j][:k].tolist()
+            hit_scores = scores[j][:k].tolist()
             outcomes[i] = _Outcome(
                 hits=[
-                    retrieval_pb2.Hit(ad_id=ad_ids[row], row=int(row), score=float(score))
-                    for score, row in zip(scores[j][:k], rows[j][:k])
+                    retrieval_pb2.Hit(
+                        ad_id=ad_ids[row],
+                        row=row,
+                        score=score,
+                        bid_cpm_usd=ad.bid_cpm_usd,
+                        category=ad.category,
+                        advertiser_id=ad.advertiser_id,
+                    )
+                    for row, score, ad in zip(hit_rows, hit_scores, self._ads.details(hit_rows))
                 ]
             )
         return outcomes, embedded - started, searched - embedded

@@ -22,6 +22,7 @@ type Config struct {
 	HTTP      HTTP      `json:"http"`
 	Request   Request   `json:"request"`
 	Retrieval Retrieval `json:"retrieval"`
+	Ranking   Ranking   `json:"ranking"`
 }
 
 type HTTP struct {
@@ -68,6 +69,33 @@ type Replica struct {
 	MaxBatchSize int `json:"max_batch_size"`
 }
 
+// Ranking sets which retrieved ads compete for the top k.
+type Ranking struct {
+	// Ads to retrieve per query for ranking to choose from. A request for
+	// more than this retrieves what it asked for. More gives high bids
+	// further down the list a chance, and costs retrieval time.
+	Candidates int `json:"candidates"`
+	// Ads less similar to the query than this are never shown, whatever they
+	// bid. A query with no ad above it gets an empty list.
+	MinSimilarity float64 `json:"min_similarity"`
+}
+
+// maxCandidates is the most the retrieval service returns for one query.
+const maxCandidates = 1000
+
+func (r Ranking) Validate() error {
+	var errs []error
+	if r.Candidates < 1 || r.Candidates > maxCandidates {
+		errs = append(errs, fmt.Errorf("ranking.candidates must be in 1..%d, got %d", maxCandidates, r.Candidates))
+	}
+	// Not below 0: score is similarity x bid, so among ads with negative
+	// similarity the lowest bid would win. Written to reject NaN too.
+	if !(r.MinSimilarity >= 0 && r.MinSimilarity <= 1) {
+		errs = append(errs, fmt.Errorf("ranking.min_similarity must be in 0..1, got %v", r.MinSimilarity))
+	}
+	return errors.Join(errs...)
+}
+
 // Default is a working single-replica setup for local development.
 func Default() Config {
 	return Config{
@@ -93,6 +121,7 @@ func Default() Config {
 				{Name: "local", Addr: "localhost:50051", MaxInflightBatches: 2, MaxBatchSize: 16},
 			},
 		},
+		Ranking: Ranking{Candidates: 100, MinSimilarity: 0.40},
 	}
 }
 
@@ -200,6 +229,9 @@ func (c Config) Validate() error {
 		if rep.MaxBatchSize < 1 {
 			bad("%s.max_batch_size must be at least 1, got %d", at, rep.MaxBatchSize)
 		}
+	}
+	if err := c.Ranking.Validate(); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

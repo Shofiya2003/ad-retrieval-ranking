@@ -59,6 +59,22 @@ def test_load_follows_latest_and_returns_aligned_data(published_root, tmp_path):
     assert loaded.model["name"] == "fake/test-embedder"
 
 
+def test_load_keeps_each_ads_ranking_details_by_row(published_root):
+    def number_the_bids(lines):
+        records = [json.loads(line) for line in lines]
+        return [json.dumps({**r, "bid_cpm_usd": 1.0 + i}) for i, r in enumerate(records)]
+
+    rewrite_ads(published_root, number_the_bids)
+    loaded = B.load(published_root)
+
+    assert len(loaded.ads) == 12
+    # In the order asked for, not row order.
+    assert [ad.bid_cpm_usd for ad in loaded.ads.details([7, 0, 3])] == [8.0, 1.0, 4.0]
+    ad = loaded.ads.details([0])[0]
+    record = json.loads((bundle_dir(published_root) / "ads.jsonl").read_text().splitlines()[0])
+    assert (ad.category, ad.advertiser_id) == (record["category"], record["advertiser_id"])
+
+
 def test_vectors_are_read_only(published_root):
     loaded = B.load(published_root)
     with pytest.raises(ValueError):
@@ -178,4 +194,28 @@ def test_fewer_ads_than_the_manifest_claims(published_root):
 def test_unparseable_ad_line(published_root):
     rewrite_ads(published_root, lambda lines: [lines[0], "{broken", *lines[2:]])
     with pytest.raises(B.AdsError):
+        B.load(published_root)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda r: r.pop("bid_cpm_usd"), id="no-bid"),
+        pytest.param(lambda r: r.update(bid_cpm_usd=0), id="zero-bid"),
+        pytest.param(lambda r: r.update(bid_cpm_usd=-1.5), id="negative-bid"),
+        pytest.param(lambda r: r.update(bid_cpm_usd=float("nan")), id="nan-bid"),
+        pytest.param(lambda r: r.update(bid_cpm_usd="4.25"), id="text-bid"),
+        pytest.param(lambda r: r.update(bid_cpm_usd=True), id="bool-bid"),
+        pytest.param(lambda r: r.update(category=""), id="empty-category"),
+        pytest.param(lambda r: r.pop("advertiser_id"), id="no-advertiser"),
+    ],
+)
+def test_ad_the_ranker_could_not_use(published_root, change):
+    def edit_row_4(lines):
+        record = json.loads(lines[4])
+        change(record)
+        return [*lines[:4], json.dumps(record), *lines[5:]]
+
+    rewrite_ads(published_root, edit_row_4)
+    with pytest.raises(B.AdsError, match="row 4"):
         B.load(published_root)

@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"google.golang.org/grpc"
@@ -33,6 +34,12 @@ var ErrMisaligned = errors.New("response does not line up with the batch")
 // ErrBundleChanged means a replica answered from a different bundle than the
 // one it reported at startup. Its ad ids could point at different ads.
 var ErrBundleChanged = errors.New("replica is serving a different bundle")
+
+// ErrInvalidBid means a hit came back without a usable bid. The usual cause is
+// a replica older than the bid field, whose hits all read as 0: ranking would
+// score every ad 0 and return them in no useful order, with nothing to show
+// that it had. So the whole batch fails instead.
+var ErrInvalidBid = errors.New("ad has no valid bid (is the replica out of date?)")
 
 // Query is one entry in a batch.
 type Query struct {
@@ -196,7 +203,14 @@ func (c *Client) RetrieveBatch(ctx context.Context, queries []Query, exact bool)
 		}
 		ads := make([]rank.Ad, len(r.GetHits()))
 		for j, h := range r.GetHits() {
-			ads[j] = rank.Ad{AdID: h.GetAdId(), Score: h.GetScore()}
+			bid := h.GetBidCpmUsd()
+			if !(bid > 0) || math.IsInf(bid, 0) { // !(bid > 0) also catches NaN
+				return nil, Stats{}, fmt.Errorf("replica %s: %w: ad %s, bid %v", c.name, ErrInvalidBid, h.GetAdId(), bid)
+			}
+			ads[j] = rank.Ad{
+				AdID: h.GetAdId(), Similarity: h.GetScore(), BidCPMUSD: bid,
+				Category: h.GetCategory(), AdvertiserID: h.GetAdvertiserId(),
+			}
 		}
 		out[i] = Result{Ads: ads}
 	}

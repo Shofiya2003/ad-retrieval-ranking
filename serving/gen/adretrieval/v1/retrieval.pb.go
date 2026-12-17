@@ -151,7 +151,13 @@ type Hit struct {
 	AdId  string                 `protobuf:"bytes,1,opt,name=ad_id,json=adId,proto3" json:"ad_id,omitempty"`
 	Row   uint32                 `protobuf:"varint,2,opt,name=row,proto3" json:"row,omitempty"`
 	// Dot product of unit vectors, i.e. cosine similarity.
-	Score         float32 `protobuf:"fixed32,3,opt,name=score,proto3" json:"score,omitempty"`
+	Score float32 `protobuf:"fixed32,3,opt,name=score,proto3" json:"score,omitempty"`
+	// What the ranker needs about the ad, so the serving layer keeps no copy of
+	// the catalogue. The bid is always positive: a client that reads 0 is
+	// talking to a server older than this field, and must not rank with it.
+	BidCpmUsd     float64 `protobuf:"fixed64,4,opt,name=bid_cpm_usd,json=bidCpmUsd,proto3" json:"bid_cpm_usd,omitempty"`
+	Category      string  `protobuf:"bytes,5,opt,name=category,proto3" json:"category,omitempty"`
+	AdvertiserId  string  `protobuf:"bytes,6,opt,name=advertiser_id,json=advertiserId,proto3" json:"advertiser_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -205,6 +211,27 @@ func (x *Hit) GetScore() float32 {
 		return x.Score
 	}
 	return 0
+}
+
+func (x *Hit) GetBidCpmUsd() float64 {
+	if x != nil {
+		return x.BidCpmUsd
+	}
+	return 0
+}
+
+func (x *Hit) GetCategory() string {
+	if x != nil {
+		return x.Category
+	}
+	return ""
+}
+
+func (x *Hit) GetAdvertiserId() string {
+	if x != nil {
+		return x.AdvertiserId
+	}
+	return ""
 }
 
 type RetrieveResponse struct {
@@ -764,11 +791,14 @@ const file_adretrieval_v1_retrieval_proto_rawDesc = "" +
 	"\x0fRetrieveRequest\x12\x14\n" +
 	"\x05query\x18\x01 \x01(\tR\x05query\x12\f\n" +
 	"\x01k\x18\x02 \x01(\rR\x01k\x12\x14\n" +
-	"\x05exact\x18\x03 \x01(\bR\x05exact\"B\n" +
+	"\x05exact\x18\x03 \x01(\bR\x05exact\"\xa3\x01\n" +
 	"\x03Hit\x12\x13\n" +
 	"\x05ad_id\x18\x01 \x01(\tR\x04adId\x12\x10\n" +
 	"\x03row\x18\x02 \x01(\rR\x03row\x12\x14\n" +
-	"\x05score\x18\x03 \x01(\x02R\x05score\"\xb5\x01\n" +
+	"\x05score\x18\x03 \x01(\x02R\x05score\x12\x1e\n" +
+	"\vbid_cpm_usd\x18\x04 \x01(\x01R\tbidCpmUsd\x12\x1a\n" +
+	"\bcategory\x18\x05 \x01(\tR\bcategory\x12#\n" +
+	"\radvertiser_id\x18\x06 \x01(\tR\fadvertiserId\"\xb5\x01\n" +
 	"\x10RetrieveResponse\x12'\n" +
 	"\x04hits\x18\x01 \x03(\v2\x13.adretrieval.v1.HitR\x04hits\x12%\n" +
 	"\x0ebundle_version\x18\x02 \x01(\tR\rbundleVersion\x12\x19\n" +

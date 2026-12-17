@@ -21,5 +21,9 @@
       { "name": "py-1", "addr": "localhost:50051", "max_inflight_batches": 2, "max_batch_size": 32 },
       { "name": "py-2", "addr": "localhost:50052", "max_inflight_batches": 2, "max_batch_size": 32 }
     ]
+  },
+  "ranking": {
+    "candidates": 100,
+    "min_similarity": 0.4
   }
 }

@@ -139,7 +139,7 @@ type answer struct {
 func rankAsync(b *Batcher, ctx context.Context, r rank.Request) <-chan answer {
 	ch := make(chan answer, 1)
 	go func() {
-		resp, err := b.Rank(ctx, r)
+		resp, err := b.Retrieve(ctx, r)
 		ch <- answer{resp, err}
 	}()
 	return ch
@@ -162,7 +162,7 @@ func TestALoneRequestIsSentAtOnceByItself(t *testing.T) {
 	f := newFake("py-1")
 	b := start(t, testOptions(), Backend{Replica: f, MaxInflight: 2, MaxBatch: 32})
 
-	resp, err := b.Rank(context.Background(), req("r1", "shoes", 3))
+	resp, err := b.Retrieve(context.Background(), req("r1", "shoes", 3))
 	checkAds(t, answer{resp, err}, "shoes", 3)
 	if got := f.received(); len(got) != 1 || len(got[0]) != 1 || got[0][0] != "r1" {
 		t.Fatalf("batches = %v, want one batch of just r1", got)
@@ -221,7 +221,7 @@ func TestEveryRequestGetsItsOwnAnswer(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			query, k := fmt.Sprint("q", i), 1+i%5
-			resp, err := b.Rank(context.Background(), req(fmt.Sprint("r", i), query, k))
+			resp, err := b.Retrieve(context.Background(), req(fmt.Sprint("r", i), query, k))
 			checkAds(t, answer{resp, err}, query, k)
 		}()
 	}
@@ -247,7 +247,7 @@ func TestPerReplicaLimitsAreRespected(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			b.Rank(context.Background(), req(fmt.Sprint(i), "q", 1))
+			b.Retrieve(context.Background(), req(fmt.Sprint(i), "q", 1))
 		}()
 	}
 	wg.Wait()
@@ -279,7 +279,7 @@ func TestAFullQueueTurnsRequestsAwayAtOnce(t *testing.T) {
 	eventually(t, "the queue to fill", func() bool { return b.queue.len() == 2 })
 
 	start := time.Now()
-	_, err := b.Rank(context.Background(), req("r4", "q", 1))
+	_, err := b.Retrieve(context.Background(), req("r4", "q", 1))
 	if !errors.Is(err, rank.ErrOverloaded) {
 		t.Fatalf("err = %v, want ErrOverloaded", err)
 	}
@@ -313,7 +313,7 @@ func TestExpiredRequestsAreNeverSent(t *testing.T) {
 
 	close(f.gate)
 	checkAds(t, <-first, "q0", 1)
-	resp, err := b.Rank(context.Background(), req("fresh", "q9", 1))
+	resp, err := b.Retrieve(context.Background(), req("fresh", "q9", 1))
 	checkAds(t, answer{resp, err}, "q9", 1)
 
 	for _, batch := range f.received() {
@@ -337,7 +337,7 @@ func TestAHandlerStopsWaitingAtItsDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err := b.Rank(ctx, req("r0", "q", 1))
+	_, err := b.Retrieve(ctx, req("r0", "q", 1))
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v", err)
 	}
@@ -379,7 +379,7 @@ func TestADownReplicaIsSkippedAndItsRequestsRetried(t *testing.T) {
 		Backend{Replica: up, MaxInflight: 2, MaxBatch: 8})
 
 	for i := 0; i < 20; i++ {
-		resp, err := b.Rank(context.Background(), req(fmt.Sprint(i), fmt.Sprint("q", i), 1))
+		resp, err := b.Retrieve(context.Background(), req(fmt.Sprint(i), fmt.Sprint("q", i), 1))
 		checkAds(t, answer{resp, err}, fmt.Sprint("q", i), 1)
 	}
 	// It only takes a batch per slot to learn the replica is down.
@@ -402,7 +402,7 @@ func TestADeadReplicasOtherSlotsAreHeldBackToo(t *testing.T) {
 		Backend{Replica: up, MaxInflight: 1, MaxBatch: 8})
 
 	for i := 0; i < 30; i++ {
-		resp, err := b.Rank(context.Background(), req(fmt.Sprint(i), fmt.Sprint("q", i), 1))
+		resp, err := b.Retrieve(context.Background(), req(fmt.Sprint(i), fmt.Sprint("q", i), 1))
 		checkAds(t, answer{resp, err}, fmt.Sprint("q", i), 1)
 	}
 	if n := len(down.received()); n != 1 {
@@ -419,7 +419,7 @@ func TestAReplicaThatRecoversIsUsedAgain(t *testing.T) {
 		Backend{Replica: steady, MaxInflight: 1, MaxBatch: 8})
 
 	for i := 0; i < 5; i++ {
-		b.Rank(context.Background(), req(fmt.Sprint(i), "q", 1))
+		b.Retrieve(context.Background(), req(fmt.Sprint(i), "q", 1))
 	}
 	eventually(t, "flaky taken out", func() bool { return b.live.Load() == 1 })
 
@@ -427,7 +427,7 @@ func TestAReplicaThatRecoversIsUsedAgain(t *testing.T) {
 	eventually(t, "flaky back in rotation", func() bool { return b.live.Load() == 2 })
 	before := len(flaky.received())
 	for i := 0; i < 20; i++ {
-		b.Rank(context.Background(), req(fmt.Sprint("after", i), "q", 1))
+		b.Retrieve(context.Background(), req(fmt.Sprint("after", i), "q", 1))
 	}
 	if len(flaky.received()) == before {
 		t.Fatal("the recovered replica gets no traffic")
@@ -441,11 +441,11 @@ func TestWithEveryReplicaDownRequestsFailFast(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if _, err := b.Rank(ctx, req("r0", "q", 1)); !errors.Is(err, rank.ErrUnavailable) {
+	if _, err := b.Retrieve(ctx, req("r0", "q", 1)); !errors.Is(err, rank.ErrUnavailable) {
 		t.Fatalf("err = %v, want ErrUnavailable", err)
 	}
 	start := time.Now()
-	if _, err := b.Rank(ctx, req("r1", "q", 1)); !errors.Is(err, rank.ErrUnavailable) {
+	if _, err := b.Retrieve(ctx, req("r1", "q", 1)); !errors.Is(err, rank.ErrUnavailable) {
 		t.Fatalf("err = %v, want ErrUnavailable", err)
 	}
 	if time.Since(start) > 10*time.Millisecond {
@@ -485,7 +485,7 @@ func TestCloseFinishesInflightAndFailsTheRest(t *testing.T) {
 			t.Fatalf("queued request: err = %v, want ErrUnavailable", a.err)
 		}
 	}
-	if _, err := b.Rank(context.Background(), req("after", "q", 1)); !errors.Is(err, rank.ErrUnavailable) {
+	if _, err := b.Retrieve(context.Background(), req("after", "q", 1)); !errors.Is(err, rank.ErrUnavailable) {
 		t.Fatalf("Rank after Close: err = %v", err)
 	}
 }
@@ -514,7 +514,7 @@ func TestASlotStaysTakenUntilTheReplicaAnswers(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := b.Rank(ctx, req("gave-up", "q0", 1)); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := b.Retrieve(ctx, req("gave-up", "q0", 1)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v", err)
 	}
 

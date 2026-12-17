@@ -24,6 +24,7 @@ from ingestion.publish import (
     PublishError,
     verify_vectors,
 )
+from retrieval.ads import AdDetailsError, BundleAdStore, parse_details
 
 MANIFEST_FILE = "manifest.json"
 
@@ -54,7 +55,8 @@ class Bundle:
     path: Path
     manifest: dict
     vectors: np.ndarray  # (count, dim) float32, read-only
-    ad_ids: tuple[str, ...]  # ad_ids[row]; the rest of each ad is not needed here
+    ad_ids: tuple[str, ...]  # ad_ids[row]
+    ads: BundleAdStore  # what ranking needs about each ad, by row; text is not kept
 
     @property
     def dim(self) -> int:
@@ -93,8 +95,10 @@ def load_dir(path: Path | str) -> Bundle:
     path = Path(path)
     manifest = read_manifest(path / MANIFEST_FILE)
     vectors = read_vectors(path / manifest["vectors"]["file"], manifest["vectors"])
-    ad_ids = read_ad_ids(path / manifest["ads"]["file"], manifest["ads"])
-    return Bundle(version=path.name, path=path, manifest=manifest, vectors=vectors, ad_ids=ad_ids)
+    ad_ids, ads = read_ads(path / manifest["ads"]["file"], manifest["ads"])
+    return Bundle(
+        version=path.name, path=path, manifest=manifest, vectors=vectors, ad_ids=ad_ids, ads=ads
+    )
 
 
 def read_manifest(path: Path) -> dict:
@@ -181,9 +185,11 @@ def read_vectors(path: Path, spec: dict) -> np.ndarray:
     return vectors
 
 
-def read_ad_ids(path: Path, spec: dict) -> tuple[str, ...]:
+def read_ads(path: Path, spec: dict) -> tuple[tuple[str, ...], BundleAdStore]:
+    """The ad id and ranking details of every row."""
     digest = hashlib.sha256()
     ad_ids: list[str] = []
+    details = []
     seen: set[str] = set()
     try:
         handle = path.open("rb")
@@ -204,10 +210,14 @@ def read_ad_ids(path: Path, spec: dict) -> tuple[str, ...]:
                 raise AdsError(f"{path} line {index}: duplicate ad_id {ad_id!r}")
             seen.add(ad_id)
             ad_ids.append(ad_id)
+            try:
+                details.append(parse_details(record, index))
+            except AdDetailsError as err:
+                raise AdsError(f"{path}: {err}") from err
 
     actual = digest.hexdigest()
     if actual != spec["sha256"]:
         raise ChecksumError(f"{path} sha256 is {actual[:12]}, manifest says {spec['sha256'][:12]}")
     if len(ad_ids) != spec["count"]:
         raise AdsError(f"{path} has {len(ad_ids)} ads, manifest says {spec['count']}")
-    return tuple(ad_ids)
+    return tuple(ad_ids), BundleAdStore(details)
