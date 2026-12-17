@@ -88,6 +88,10 @@ func TestLoadRejects(t *testing.T) {
 		{"default k above max", `{"request": {"default_k": 200}}`, "request.default_k"},
 		{"body not above query", `{"request": {"max_body_bytes": 100}}`, "max_body_bytes"},
 		{"bad http addr", `{"http": {"addr": "8080"}}`, `http.addr "8080"`},
+		{"no candidates", `{"ranking": {"candidates": 0}}`, "ranking.candidates"},
+		{"more candidates than retrieval returns", `{"ranking": {"candidates": 1001}}`, "ranking.candidates"},
+		{"negative min similarity", `{"ranking": {"min_similarity": -0.1}}`, "ranking.min_similarity"},
+		{"min similarity above 1", `{"ranking": {"min_similarity": 40}}`, "ranking.min_similarity"},
 		{"no queue", `{"retrieval": {"queue_size": 0}}`, "retrieval.queue_size"},
 		{"no replicas", `{"retrieval": {"replicas": []}}`, "need at least one"},
 		{"replica without name", `{"retrieval": {"replicas": [

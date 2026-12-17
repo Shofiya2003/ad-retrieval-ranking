@@ -42,7 +42,7 @@ flowchart LR
     C -->|"POST /v1/rank"| API
     API -->|"gRPC RetrieveBatch<br/>query texts"| EMB
     EMB -->|"query vectors"| RET
-    RET -->|"gRPC reply<br/>(ad_id, score) per query"| API
+    RET -->|"gRPC reply<br/>ad_id, similarity, bid, category<br/>per hit"| API
     PY <-->|"cached results"| R
     BUN -.->|"loaded at startup"| PY
     API -->|"candidates"| RK
@@ -53,7 +53,7 @@ flowchart LR
 The Go server owns the request path and the ranking. Python owns everything that needs the
 model or the vectors: it embeds the queries and searches the ad index, and keeps repeated
 queries' results in Redis. The two talk only over gRPC: Go sends query text, Python sends back
-ad IDs and scores.
+each ad's ID, similarity, bid, category and advertiser.
 
 ## How an ad request is served
 
@@ -76,18 +76,18 @@ sequenceDiagram
     Note right of RS: misses only: embed them as one batch,<br/>then one batched HNSW search over in-memory ad vectors
     RS->>R: cache the new results
     RS-->>B: results[i] for queries[i] + bundle_version
-    B-->>API: this request's (ad_id, score) candidates
+    B-->>API: this request's candidates (similarity, bid, category)
     API->>RK: candidates
-    RK-->>API: ads ordered by relevance and bid
-    API-->>C: top-k ads (id, headline, score)
+    RK-->>API: top k by similarity × bid
+    API-->>C: top-k ads (id, score, bid, category)
 
     Note over API,RS: Ads are never embedded per request. Their vectors were computed offline<br/>and loaded at startup from a verified bundle. Both services must agree on the bundle version.
 ```
 
 1. **Python does all the vector work.** A retrieval replica embeds the queries with the same
    pinned model that embedded the ads offline, then searches all 44,200 ad vectors with an HNSW
-   index and returns `(ad_id, score)` pairs. Go sends text and gets back IDs, so no vectors
-   cross the wire.
+   index and returns ad IDs with their similarity and bid. Go sends text and gets back ads, so
+   no vectors cross the wire.
 2. **Go batches requests across users.** Concurrent requests are grouped into one
    `RetrieveBatch` call, because the model embeds a batch far more cheaply per query than one
    query at a time (measured below). A batch goes out as soon as a replica has a free slot, so
@@ -97,9 +97,9 @@ sequenceDiagram
 3. **The two services must agree on the data.** Go compares the model and bundle version that
    `GetInfo` reports with what it expects, and checks `bundle_version` on every response.
    Otherwise an `ad_id` could point at the wrong ad.
-4. **Ranking answers "which relevant ad should win?"** Candidates are scored on relevance plus
-   explicit signals such as bid and category, which is why bid and category are kept out of
-   the vectors.
+4. **Ranking answers "which relevant ad should win?"** Go retrieves more ads than it
+   needs, drops the ones that aren't relevant enough, and orders the rest by similarity × bid.
+   The bid is a separate, explicit signal, which is why it's kept out of the vectors.
 5. **Redis caches retrieval next to the model.** A repeated query skips embedding and search,
    the most expensive steps on the request path.
 
@@ -112,8 +112,8 @@ retrieval replicas, which is why batching and replica routing live in Go.
 
 **Built:** data generation, validation + cleaning, embedding, atomic publishing, the Python gRPC
 retrieval service (HNSW + exact search, single and batched queries), the Go HTTP API
-(`POST /v1/rank`) with its config, the Go gRPC client, and the batcher that groups concurrent
-requests and routes batches to healthy replicas.
+(`POST /v1/rank`) with its config, the Go gRPC client, the batcher that groups concurrent
+requests and routes batches to healthy replicas, and ranking by relevance and bid.
 
 ## Tech stack
 
@@ -213,8 +213,7 @@ than a claim.
 ## The retrieval service
 
 `python -m retrieval` turns query text into the nearest ads, over gRPC. It owns everything that
-touches a vector at request time, so the Go serving layer only ever sends text and receives
-`(ad_id, score)` pairs.
+touches a vector at request time, so the Go serving layer only ever sends text and receives ads.
 
 **The contract** is one file, `proto/adretrieval/v1/retrieval.proto`, with three calls:
 
@@ -226,6 +225,10 @@ touches a vector at request time, so the Go serving layer only ever sends text a
   one call and searched in one call, then each query's hits are trimmed to its own `k`.
   `results[i]` always answers `queries[i]`, and each result echoes its `request_id` so the caller
   can check the alignment.
+- Every hit carries the ad's `bid_cpm_usd`, `category` and `advertiser_id` next to its
+  similarity, so Go ranks without a copy of the catalogue that could disagree with the vectors.
+  They come from an `AdStore` (`retrieval/ads.py`), filled from the bundle at startup. An ad
+  with no valid bid stops the service from starting.
 - `GetInfo()` returns the bundle version, the model name, revision and dimension, the HNSW
   settings, and the largest batch the server accepts. A client checks these before sending
   traffic and refuses on any mismatch.
@@ -269,7 +272,7 @@ requests get 5 s to finish.
 1. Clean the query with the same helpers the ads went through.
 2. Check the token limit.
 3. Embed the query.
-4. Search, and map rows to `ad_id`s.
+4. Search, and map rows to `ad_id`s and ad details.
 
 Requests run on a thread pool (8 by default). That gives real parallelism because torch and
 hnswlib both release the GIL. Each request uses one torch thread and one hnswlib thread, so 8
@@ -292,9 +295,10 @@ concurrent requests don't each try to use every core.
 ## The serving layer
 
 `serving/` is the Go request path. Every request runs in its own goroutine (from `net/http`) and
-goes through one `Ranker` interface. By default that's the batcher (below). `-unbatched` swaps in
-`retrieval.Unbatched`, which sends each request to the replicas in turn as a batch of one: the
-baseline the batcher is measured against. `-fake` answers from made-up data without any replica.
+goes through one `Ranker` interface: the ranking pipeline (below), which gets its candidates from
+a `Retriever`. By default that's the batcher (below). `-unbatched` swaps in `retrieval.Unbatched`,
+which sends each request to the replicas in turn as a batch of one: the baseline the batcher is
+measured against. `-fake` answers from made-up data without any replica.
 
 **`POST /v1/rank`** takes `{"query": "...", "k": 10}` and returns the ads with a `request_id`, the
 `bundle_version` they came from, and timings. Failures map to status codes: `400` bad input,
@@ -319,7 +323,9 @@ each replica to announce them in `GetInfo`, with the config as the fallback.
   that.
 - **Every response is checked before use.** There must be one result per query, each in the
   right position with the right `request_id`, from the bundle the replica started with.
-  Otherwise the whole batch fails, rather than risk handing one user another user's ads.
+  Otherwise the whole batch fails, rather than risk handing one user another user's ads. Every
+  ad must also have a positive bid: a replica too old to send bids would otherwise score every
+  ad 0.
 - **Errors are translated for the API.** Python's per-query rejections (such as over the token
   limit) become a `400` for that request only. An unreachable replica fails fast with a `503`
   instead of waiting out the deadline. A deadline becomes `504`.
@@ -328,12 +334,31 @@ Run end to end with two replicas, the server connected after 39 s (both indexes 
 answered real queries in about 8–10 ms, and passed Python's token-limit rejection through as a
 `400`.
 
+**Ranking** (`internal/ranking`) runs four steps per request:
+
+1. Retrieve `ranking.candidates` ads (default 100), or `k` if that's larger.
+2. Drop ads whose similarity is under `ranking.min_similarity` (default 0.40). If that leaves
+   fewer than `k`, the response has fewer, or none: an empty slot beats an unrelated ad.
+3. Score the rest as `similarity × bid_cpm_usd`. Ad systems rank by expected value per
+   impression, bid × predicted click rate. There's no click data here to train a click model on,
+   so similarity stands in for the click rate.
+4. Return the top `k`, with each ad's `score`, `similarity`, bid, category and advertiser.
+
+Over the 13 of 17 hand-written queries that returned ads, the top 10 went from a mean bid of $2.84
+(ordered by similarity alone) to $6.18, while mean similarity fell from 0.571 to 0.534. Retrieving
+100 candidates instead of 10 cost about 14% of throughput at 64 clients (1,912 → 1,641 ok/s, two
+replicas on one M4, one 6-second run each, so treat it as approximate).
+
+The bid has a lot of pull because bids vary far more than similarity does. When every candidate is
+only just above the minimum, the bid decides almost alone: for "spanish lessons", an SQL course
+with a $7.39 bid outranks the language programs. A better relevance signal is the fix for that.
+
 **The batcher** (`internal/batch`) groups concurrent requests into one `RetrieveBatch` call and
 hands each result back to the request it belongs to:
 
 ```mermaid
 flowchart TB
-    H["Handler goroutine<br/>one per request, from net/http<br/>(Batcher.Rank)"]
+    H["Handler goroutine<br/>one per request, from net/http<br/>(Batcher.Retrieve)"]
     Q[("Queue<br/>bounded list under a lock")]
     T{{"Slot tokens<br/>one channel, max_inflight_batches per replica"}}
     COL["Collector goroutine<br/>one, lives as long as the Batcher"]
@@ -581,6 +606,7 @@ scripts/
   probe_embeddings.py   exact brute-force search; also the retrieval ground truth
 retrieval/
   bundle.py     load + verify the bundle; refuses to serve anything it can't prove intact
+  ads.py        what ranking needs about each ad (bid, category, advertiser), by row
   index.py      ExactIndex (numpy) and HNSWIndex (hnswlib), one search interface
   service.py    gRPC servicer: validate -> clean -> embed -> search -> ad_ids; server setup
   __main__.py   CLI: verify -> load model -> build -> warm up -> serve; graceful shutdown
@@ -592,7 +618,8 @@ serving/                Go module
   cmd/loadgen/          closed-loop load generator for /v1/rank
   internal/config/      JSON config over defaults, strict validation
   internal/api/         POST /v1/rank, /healthz, /readyz; validation and error -> status mapping
-  internal/rank/        the Ranker interface and the stand-in Fake
+  internal/rank/        shared types, the Ranker and Retriever interfaces, the stand-in Fake
+  internal/ranking/     the ranking pipeline: retrieve, filter, score, top k
   internal/retrieval/   gRPC client per replica, startup checks, response checks; Unbatched
   internal/batch/       batcher: queue, collector, slot tokens, reply channels, replica health
   gen/adretrieval/v1/   generated Go code (committed; make proto-check keeps it current)

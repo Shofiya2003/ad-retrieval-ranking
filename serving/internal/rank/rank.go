@@ -1,8 +1,9 @@
-// Package rank defines what the HTTP layer asks for and gets back.
+// Package rank defines the types and interfaces the serving layer's parts
+// share, so that none of them depends on another directly:
 //
-// The handler depends only on the Ranker interface. The first implementation
-// is Fake; the gRPC client and the batcher plug in behind the same interface
-// later, so the handler doesn't change when they do.
+//	HTTP handler -> Ranker (ranking.Pipeline) -> Retriever (batch.Batcher)
+//
+// Fake stands in for the whole chain after the handler.
 package rank
 
 import (
@@ -20,8 +21,15 @@ type Request struct {
 }
 
 type Ad struct {
-	AdID  string  `json:"ad_id"`
-	Score float32 `json:"score"`
+	AdID string `json:"ad_id"`
+	// What the ads are ordered by, best first. Set by the Ranker; a
+	// Retriever leaves it at zero.
+	Score float64 `json:"score"`
+	// Cosine similarity between the query and the ad.
+	Similarity   float32 `json:"similarity"`
+	BidCPMUSD    float64 `json:"bid_cpm_usd"`
+	Category     string  `json:"category"`
+	AdvertiserID string  `json:"advertiser_id"`
 }
 
 type Response struct {
@@ -55,6 +63,13 @@ type Timing struct {
 	Embed     time.Duration
 	Search    time.Duration
 	BatchSize int
+}
+
+// Retriever returns the req.K ads most similar to one query, most similar
+// first, with everything but Score filled in. Like a Ranker, it must respect
+// ctx.
+type Retriever interface {
+	Retrieve(ctx context.Context, req Request) (Response, error)
 }
 
 // Ranker returns the best ads for one query. Implementations must respect

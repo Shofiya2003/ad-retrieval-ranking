@@ -16,6 +16,7 @@ from adretrieval.v1 import retrieval_pb2 as pb
 from adretrieval.v1 import retrieval_pb2_grpc
 from ingestion.embed import compose_text
 from retrieval import bundle as B
+from retrieval.ads import AdDetails
 from retrieval.index import ExactIndex, HNSWConfig, HNSWIndex
 from retrieval.service import (
     MAX_K,
@@ -71,6 +72,44 @@ def test_hits_are_best_first_and_ids_match_rows(stub, loaded):
     assert scores == sorted(scores, reverse=True)
     for hit in response.hits:
         assert hit.ad_id == loaded.ad_ids[hit.row]
+
+
+class NumberedAds:
+    """An AdStore whose answers name the row they were asked for."""
+
+    def details(self, rows):
+        return [AdDetails(bid_cpm_usd=row + 0.5, category=f"c{row}", advertiser_id=f"adv{row}") for row in rows]
+
+
+def test_every_hit_carries_its_own_ads_details(loaded, fake_embedder):
+    servicer = RetrievalServicer(
+        fake_embedder, loaded, HNSWIndex(loaded.vectors, CONFIG), ExactIndex(loaded.vectors),
+        ads=NumberedAds(),
+    )
+    srv, _, port = create_server(servicer, "127.0.0.1:0", threads=2)
+    srv.start()
+    try:
+        with grpc.insecure_channel(f"127.0.0.1:{port}") as channel:
+            stub = retrieval_pb2_grpc.RetrievalServiceStub(channel)
+            response = stub.RetrieveBatch(pb.RetrieveBatchRequest(queries=[
+                pb.BatchQuery(request_id="a", query=ad_text(3), k=4),
+                pb.BatchQuery(request_id="b", query=ad_text(9), k=12),
+            ]))
+    finally:
+        srv.stop(grace=None)
+    assert [len(r.hits) for r in response.results] == [4, 12]
+    for hit in (h for r in response.results for h in r.hits):
+        assert (hit.bid_cpm_usd, hit.category, hit.advertiser_id) == (
+            hit.row + 0.5, f"c{hit.row}", f"adv{hit.row}",
+        )
+
+
+def test_details_come_from_the_bundle_by_default(stub, loaded):
+    response = stub.Retrieve(pb.RetrieveRequest(query="running shoes", k=12))
+    for hit, ad in zip(response.hits, loaded.ads.details([h.row for h in response.hits])):
+        assert (hit.bid_cpm_usd, hit.category, hit.advertiser_id) == (
+            ad.bid_cpm_usd, ad.category, ad.advertiser_id,
+        )
 
 
 def test_k_beyond_the_corpus_returns_every_ad(stub):

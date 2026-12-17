@@ -47,6 +47,12 @@ message Hit {
   uint32 row = 2;
   // Dot product of unit vectors, i.e. cosine similarity.
   float score = 3;
+  // What the ranker needs about the ad, so the serving layer keeps no copy of
+  // the catalogue. The bid is always positive: a client that reads 0 is
+  // talking to a server older than this field, and must not rank with it.
+  double bid_cpm_usd = 4;
+  string category = 5;
+  string advertiser_id = 6;
 }
 
 message RetrieveResponse {

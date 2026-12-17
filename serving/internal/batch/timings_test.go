@@ -73,7 +73,7 @@ func TestAnAnswerAfterTheDeadlineIsRecordedAsLate(t *testing.T) {
 	// the request's deadline.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
-	if _, err := b.Rank(ctx, req("slow", "q", 1)); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := b.Retrieve(ctx, req("slow", "q", 1)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v", err)
 	}
 	close(f.gate)

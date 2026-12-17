@@ -4,7 +4,7 @@
 // Three kinds of goroutine and two kinds of channel:
 //
 //	handler goroutine (one per HTTP request, from net/http)
-//	   Rank: puts a *pending on the queue, then waits on its own reply
+//	   Retrieve: puts a *pending on the queue, then waits on its own reply
 //	   channel or its deadline, whichever comes first. A request that gives
 //	   up while still queued takes itself out of the queue at once.
 //	        |
@@ -189,9 +189,9 @@ func New(backends []Backend, opts Options, log *slog.Logger) (*Batcher, error) {
 	return b, nil
 }
 
-// Rank implements rank.Ranker. It runs on the handler goroutine: it queues
+// Retrieve implements rank.Retriever. It runs on the handler goroutine: it queues
 // the request and waits for the sender goroutine to hand back its result.
-func (b *Batcher) Rank(ctx context.Context, req rank.Request) (rank.Response, error) {
+func (b *Batcher) Retrieve(ctx context.Context, req rank.Request) (rank.Response, error) {
 	select {
 	case <-b.stop:
 		return rank.Response{}, rank.ErrUnavailable
