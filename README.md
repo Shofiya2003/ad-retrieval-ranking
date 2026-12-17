@@ -85,7 +85,7 @@ sequenceDiagram
 ```
 
 1. **Python does all the vector work.** A retrieval replica embeds the queries with the same
-   pinned model that embedded the ads offline, then searches all 44,200 ad vectors with an HNSW
+   pinned model that embedded the ads offline, then searches all 62,693 ad vectors with an HNSW
    index and returns ad IDs with their similarity and bid. Go sends text and gets back ads, so
    no vectors cross the wire.
 2. **Go batches requests across users.** Concurrent requests are grouped into one
@@ -127,59 +127,69 @@ requests and routes batches to healthy replicas, and ranking by relevance and bi
 | Service contract | **gRPC + protobuf** | One versioned `.proto` with generated code in both languages, plus per-call deadlines |
 | Cache | **Redis** | Retrieval results for repeated queries, next to the Python replicas |
 | Data format | JSONL + raw little-endian `float32` + a JSON manifest | Streamable, appendable, and loadable in one pass |
-| Testing | **pytest** (189 fast + 8 model-loading), Go `testing` with the race detector | Fast suite runs without downloading the model |
+| Testing | **pytest** (232 fast + 10 model-loading), Go `testing` with the race detector | Fast suite runs without downloading the model |
 | Orchestration | **Make** | Every stage is a gate; a failure stops the pipeline |
 
 ## The data
 
-### How the ads are produced
+### Where the ads come from
 
-There's no public dataset of ad copy with a known amount of corruption, so the corpus is
-synthetic. That's deliberate: `scripts/generate_raw_ads.py` creates it with a fixed seed, so
-every run is reproducible.
+The corpus is a mix of real products and generated ads: **64,433 raw records, 62,693 accepted.**
 
-- **50,000 raw ads** (`--count 50000 --seed 42`) across **12 categories**: apparel, footwear,
-  electronics, home & kitchen, beauty, fitness, travel, finance, gaming, pet supplies, food
-  delivery and education.
-- Each category has its own catalogue of 8 brands, 10 products and 6 selling-point "hooks".
-  Headlines come from 6 templates mixing those with adjectives and offers (e.g. *"Premium litter
-  box enclosure from Mewtide — Save $25 on Your First Order"*), and are unique.
-- **400 advertisers.** Bids are drawn from a log-normal distribution (median ≈ $2.46 CPM, capped
-  at $45), which gives the low cluster and long right tail of real CPMs. `created_at` falls
-  within the last 180 days, skewed towards recent.
-- **Seeded defects:** about 11.6% of records get exactly **one** fatal defect each, at fixed rates.
-  Examples include truncated JSON, missing fields, negative bids or cents sent as dollars,
+**Real products (49,433 ads).** I found no public ads corpus that has readable English text at
+this scale along with relevance labels. [ESCI](https://github.com/amazon-science/esci-data)
+(Apache 2.0) is the closest fit: real shopping queries paired with real products, each pair
+labelled by a person as Exact, Substitute, Complement or Irrelevant. `scripts/import_esci.py`
+turns products into ads:
+
+- Products are sampled by **query**: 2,557 queries, each with all its labelled products (51,276
+  labels). Sampling products directly would leave most queries missing their right answers.
+- The title becomes the headline (cut at 120 characters), the description or bullet points become
+  the description, and the brand stands in for the advertiser.
+- **Bids and ages are made up** (seeded). ESCI has neither, so nothing here says anything about
+  revenue. It has no categories either, so those ads have an empty one.
+- Repeated listings are merged and their labels moved to the ad that's kept.
+- The 1.2 GB download goes to a temporary directory and is deleted afterwards.
+
+**Generated ads (15,000 raw, 13,260 accepted).** `scripts/generate_raw_ads.py` covers what a shop
+doesn't sell (finance, education, food delivery) and supplies the **defects**. It has 12
+categories of 10 products, each product with its own features, and every ad is about one product.
+
+- **Seeded defects:** about 11.6% of its records get exactly **one** fatal defect each, at fixed
+  rates. Examples include truncated JSON, missing fields, negative bids or cents sent as dollars,
   unknown categories, and duplicate IDs or content.
 - **Fixable noise:** a further 15% get cosmetic damage the cleaner should repair: stray HTML,
   extra whitespace, zero-width spaces, `"$4.25"` as a string, or a missing description.
 
-The generator also writes `expected_defects.json`, which records exactly what it injected. The
-validator's report has to match it code for code, and `scripts/check_oracle.py` checks that.
-**All 12 reject codes match exactly: 44,200 accepted (88.4%), 5,800 rejected.** You can't trust
-a data-quality check you've never seen fire.
+The generator also writes `expected_defects.json`, which records exactly what it injected.
+`scripts/mix_raw_ads.py` adds the ESCI ads to it with zero expected rejections, and
+`scripts/check_oracle.py` checks the validator's report against it. **All 12 reject codes match
+exactly: 62,693 accepted, 1,740 rejected.** You can't trust a data-quality check you've never
+seen fire.
 
 ### How much we store
 
 | Artifact | Size | Contents |
 |---|---|---|
-| `data/raw/ads_raw.jsonl` | 16.5 MB | 50,000 raw records, defects included |
-| `data/clean/ads_clean.jsonl` | 14.4 MB | 44,200 accepted, cleaned records |
-| `data/clean/ads_rejected.jsonl` | 2.7 MB | 5,800 rejects, each with a stable reason code |
-| `data/embedded/embeddings.npy` | 67.9 MB | Intermediate 44,200 × 384 embedding matrix |
-| **Published bundle** | **≈ 83 MB** | What the retrieval service loads (below) |
+| `data/raw/ads_raw.jsonl` | 35.1 MB | 64,433 raw records, defects included |
+| `data/clean/ads_clean.jsonl` | 35.3 MB | 62,693 accepted, cleaned records |
+| `data/clean/ads_rejected.jsonl` | 0.8 MB | 1,740 rejects, each with a stable reason code |
+| `data/embedded/embeddings.npy` | 96.3 MB | Intermediate 62,693 × 384 embedding matrix |
+| `data/eval/esci_queries.json` | 1.4 MB | Labelled queries, for evaluation only |
+| **Published bundle** | **≈ 132 MB** | What the retrieval service loads (below) |
 
 Each published bundle is a versioned directory:
 
 ```
 data/published/
   LATEST                          -> text file naming the current version
-  20260922T215211Z-4c4c2646/
-    vectors.f32     67,891,200 bytes = 44,200 ads × 384 dims × 4 bytes, little-endian, row-major
-    ads.jsonl       15.0 MB, one ad per line with an explicit `row`; line i ↔ vector row i
+  20261217T080750Z-22ea2ee3/
+    vectors.f32     96,296,448 bytes = 62,693 ads × 384 dims × 4 bytes, little-endian, row-major
+    ads.jsonl       36.1 MB, one ad per line with an explicit `row`; line i ↔ vector row i
     manifest.json   counts, dims, SHA-256 checksums, model name + pinned revision, source provenance
 ```
 
-The vectors are about 82% of the bundle. That scales linearly: **≈ 15 GB of raw float32 at 10M
+The vectors are about 73% of the bundle. That scales linearly: **≈ 15 GB of raw float32 at 10M
 ads**. At that size production systems quantize (int8 or product quantization) or move to
 memory-mapped or sharded indexes.
 
@@ -195,7 +205,7 @@ start rather than serve from data it can't verify (`retrieval/bundle.py`).
    checks run first.
 3. **Vectors.** The file size must match the manifest, which catches truncation without reading
    anything. The file is then read once, its SHA-256 checked, and decoded as little-endian
-   `float32` into one contiguous, read-only `(44,200, 384)` array (~68 MB), so nothing
+   `float32` into one contiguous, read-only `(62,693, 384)` array (~96 MB), so nothing
    downstream can modify it by accident. Every value must be finite and every row's length
    within `1e-3` of 1.0. The service re-checks this rather than trusting the writer.
 4. **Ads.** `ads.jsonl` is streamed and hashed while reading. Each line's `row` must equal its
@@ -204,7 +214,7 @@ start rather than serve from data it can't verify (`retrieval/bundle.py`).
 5. **Immutable result.** Loading returns a frozen `Bundle` that nothing mutates afterwards, so a
    future hot reload can build a new bundle in the background and swap it in.
 
-Exact top-k search runs on the loaded vectors: a dot product against all 44,200 rows. It's
+Exact top-k search runs on the loaded vectors: a dot product against all 62,693 rows. It's
 checked against the standalone brute-force probe, which proves the service and the pipeline read
 the bundle format identically. The same exact results are the ground truth that HNSW's recall
 is measured against, which turns the accuracy-vs-speed trade-off into a measurement rather
@@ -285,8 +295,8 @@ concurrent requests don't each try to use every core.
   segfault), whichever was imported first. Pinning OpenMP to one thread stopped the crash, but
   two OpenMP runtimes in one process is unsupported. hnswlib uses plain threads instead.
 - **The trade-off.** hnswlib's `ef` is a property of the index, not of a query, so it's fixed at
-  startup (`--ef-search`) rather than settable per request. Building the 44,200-vector graph also
-  takes ~35 s single-threaded. Single-threaded is deliberate: the same bundle and settings then
+  startup (`--ef-search`) rather than settable per request. Building the 62,693-vector graph also
+  takes ~65 s single-threaded. Single-threaded is deliberate: the same bundle and settings then
   always build the same graph, so recall numbers can be reproduced.
 - **gRPC turns on `SO_REUSEPORT` by default.** That would let a second server, possibly one
   serving an older bundle, bind the same port and silently share its traffic. It's turned off,
@@ -524,7 +534,7 @@ the vector would count it twice, and a bid isn't meaning at all.
 **Unit vectors, so similarity is a dot product.** Every vector is L2-normalised, so cosine
 similarity equals the dot product and the hot path needs no square roots.
 
-**Ads are embedded offline, queries at request time.** Embedding all 44,200 ads takes ~25 s and
+**Ads are embedded offline, queries at request time.** Embedding all 62,693 ads takes ~3 min and
 nobody is waiting on it. The serving path embeds only the single short query.
 
 **Guards against silent failure:**
@@ -540,39 +550,72 @@ nobody is waiting on it. The serving path embeds only the single short query.
 ## Results so far (Apple M4)
 
 ```
-validate   50,000 records in 0.82s   ≈ 61k records/sec, single-threaded; oracle matches exactly
-embed      44,200 ads in 24.66s      1,792 ads/sec on the M4 GPU (mps), batch size 256
-tokens     p50=37  p99=46  max=55    limit=256, truncated=0
-publish    67,891,200 bytes          checksum verified
-probe      category precision@5 = 40/40 = 100%
-retrieval  startup: bundle verified 0.16s, model 2.2s, HNSW (M=16, efC=200) built ~35-39s
-           per query: embed ~6-9ms, HNSW search ~0.5ms, exact search ~1.4ms (ef=64, CPU)
+validate   64,433 records in 1.35s   oracle matches exactly
+embed      62,693 ads in 173s        362 ads/sec on the M4 GPU (mps), batch size 256
+tokens     p50=98  p99=198 max=256   limit=256, truncated=0
+publish    96,296,448 bytes          checksum verified
+retrieval  HNSW (M=16, efC=200) built in ~65s, index 106 MB, process ~700 MB
+           per query, one at a time (p50): embed 3.7ms, HNSW k=100 1.0ms, exact 1.7ms
 ```
 
-At this corpus size the query embedding, not the search, dominates request latency. Even exact
-search is only ~3x slower than HNSW at 44,200 ads; the gap grows with the corpus. Recall at
-different HNSW settings is being measured next.
+The query embedding, not the search, dominates request latency.
 
-**One honest finding.** For *"warm waterproof jacket for winter"*, the top hit is a denim jacket,
-ahead of the rain shells and parkas. The model matched "jacket" and "winter" more strongly than
-"waterproof". Category precision still scored 5/5 because denim is apparel, which shows the
-limits of using category as a stand-in for a real relevance label.
+**Does HNSW find what exact search finds?** (`make bench`, recall@100, since ranking asks for 100)
+
+```
+ef_search   labelled queries   unseen queries   p50 search
+64          0.937              0.917            0.4 ms
+128         0.954              0.939            0.7 ms
+200 (now)   0.975              0.968            1.0 ms
+300         0.986              0.982            1.3 ms
+```
+
+With exact fallback below 0.40. "Unseen" queries are real ones whose labelled products aren't in
+the corpus. Going from 64 to 200 barely changes relevance (nDCG@10 0.443 → 0.444, exact search
+0.446): the ads HNSW missed were rarely the good ones.
+
+**Are the ads relevant?** (`make eval`, against ESCI's labels)
+
+```
+top 10 by similarity      nDCG@10 0.446   top ad is an Exact match 47%
+in the 100 candidates     75% of all Exact ads
+```
+
+An ad nobody labelled counts as irrelevant, and about half of the top 10 is unlabelled, so these
+are lower bounds.
+
+**What the cutoff and the bid do.** Ranking by similarity × bid, after dropping ads under
+`min_similarity`:
+
+```
+cutoff      nDCG@10   queries with no ads   unseen queries with no ads
+0.40 (now)  0.201      1%                    4%
+0.50        0.283      7%                   28%
+0.55        0.296     16%                   45%
+0.60        0.261     29%                   66%
+```
+
+Ordering by bid costs more than half of the relevance at the current cutoff (0.446 → 0.201).
 
 ## Running it
 
 ```bash
-uv sync --extra dev --extra serve
+uv sync --extra dev --extra serve --extra data
 
-make pipeline    # generate -> validate -> embed -> publish -> probe -> ground-truth
+make pipeline    # generate -> esci -> mix -> validate -> embed -> publish -> probe -> ground-truth
 
 # or one stage at a time
-uv run python scripts/generate_raw_ads.py --count 50000 --seed 42
+make generate                                           # synthetic ads with seeded defects
+make esci                                               # real products + labelled queries (1.2 GB download, once)
+make mix                                                # interleave the two into ads_raw.jsonl
 uv run python -m ingestion.validate --fail-under 0.85   # gate: non-zero exit stops the pipeline
 uv run python scripts/check_oracle.py                   # report matches the seeded defects?
 uv run python -m ingestion.embed                        # gate: fails on token-limit overflow
 uv run python -m ingestion.publish                      # gate: fails on stale or broken vectors
 uv run python scripts/probe_embeddings.py               # brute-force sanity search
 make ground-truth   # exact top-10 + query vectors -> data/eval/ground_truth.json
+make eval           # relevance against ESCI's labels, and the cutoff sweep
+make bench          # HNSW recall, latency, throughput, memory
 make retrieval      # gRPC retrieval service on :50051 (PORT=... to change)
 make proto          # regenerate Python + Go gRPC code (pinned plugins); make proto-check verifies it
 make serve          # Go HTTP API on :8080; needs a replica running (make retrieval)
@@ -601,7 +644,11 @@ ingestion/
   embed.py      CLI: token gate -> batched embeddings.npy
   publish.py    CLI: verify -> versioned bundle -> atomic LATEST
 scripts/
-  generate_raw_ads.py   synthetic corpus with seeded defects + oracle
+  generate_raw_ads.py   synthetic ads with seeded defects + oracle
+  import_esci.py        real products and labelled queries from ESCI
+  mix_raw_ads.py        interleaves the two sources, extends the oracle
+  eval_relevance.py     relevance against human labels, similarity cutoff sweep
+  bench_retrieval.py    HNSW recall, latency, throughput and memory
   check_oracle.py       diffs the report against the oracle
   probe_embeddings.py   exact brute-force search; also the retrieval ground truth
 retrieval/
