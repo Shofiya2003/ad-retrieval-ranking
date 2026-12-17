@@ -40,7 +40,10 @@ class Index(Protocol):
 class HNSWConfig:
     m: int = 16
     ef_construction: int = 200
-    ef_search: int = 64
+    # Ranking asks for 100 candidates, and hnswlib never uses a beam narrower
+    # than k, so anything up to 100 performs the same there. On real queries 200
+    # takes recall@100 from 0.94 to 0.98 for about 0.5ms (bench_retrieval.py).
+    ef_search: int = 200
     seed: int = 42
 
     def __post_init__(self) -> None:
