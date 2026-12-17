@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from retrieval import bundle as B
-from retrieval.index import ExactIndex, HNSWConfig, HNSWIndex
+from retrieval.index import ExactIndex, HNSWConfig, HNSWIndex, search_with_fallback
 
 N, DIM = 2000, 16
 SMALL = HNSWConfig(m=8, ef_construction=40, ef_search=16)
@@ -103,6 +103,42 @@ def test_wrong_query_dimension_is_an_error(request, index_name):
 def test_invalid_config(config):
     with pytest.raises(ValueError):
         HNSWConfig(**config)
+
+
+# --- exact fallback ----------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def poor_hnsw(vectors):
+    """A graph and beam too small to be right, so the fallback has work to do."""
+    return HNSWIndex(vectors, HNSWConfig(m=2, ef_construction=2, ef_search=1))
+
+
+def test_fallback_off_is_plain_hnsw(poor_hnsw, exact, queries):
+    scores, rows, fell_back = search_with_fallback(poor_hnsw, exact, queries, 10, None)
+    want_scores, want_rows = poor_hnsw.search(queries, 10)
+    assert fell_back == 0
+    assert np.array_equal(rows, want_rows) and np.array_equal(scores, want_scores)
+
+
+def test_fallback_above_every_score_is_exact(poor_hnsw, exact, queries):
+    scores, rows, fell_back = search_with_fallback(poor_hnsw, exact, queries, 10, 1.5)
+    want_scores, want_rows = exact.search(queries, 10)
+    assert fell_back == len(queries)
+    assert np.array_equal(rows, want_rows) and np.allclose(scores, want_scores)
+
+
+def test_only_queries_under_the_threshold_fall_back(poor_hnsw, exact, queries):
+    hnsw_scores, hnsw_rows = poor_hnsw.search(queries, 10)
+    _, exact_rows = exact.search(queries, 10)
+    threshold = float(np.median(hnsw_scores[:, 0]))
+    low = hnsw_scores[:, 0] < threshold
+    assert low.any() and not low.all()
+    assert not np.array_equal(hnsw_rows[low], exact_rows[low]), "fixture should miss somewhere"
+
+    _, rows, fell_back = search_with_fallback(poor_hnsw, exact, queries, 10, threshold)
+    assert fell_back == low.sum()
+    assert np.array_equal(rows[low], exact_rows[low])
+    assert np.array_equal(rows[~low], hnsw_rows[~low])
 
 
 # --- the real bundle --------------------------------------------------------

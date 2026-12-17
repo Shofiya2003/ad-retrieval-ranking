@@ -100,3 +100,27 @@ class HNSWIndex:
         )
         # hnswlib's "ip" space reports 1 - dot product as a distance.
         return 1.0 - distances, rows.astype(np.int64)
+
+
+def search_with_fallback(
+    hnsw: Index, exact: Index, queries: np.ndarray, k: int, exact_below: float | None
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """HNSW, then exact search again for the queries HNSW did badly on.
+
+    HNSW fails on queries that are far from every ad: their scores are low and
+    flat, the greedy descent settles in whichever cluster it reaches first, and
+    the beam fills with that cluster's near-identical ads. A low best score is
+    the visible symptom, so a query whose HNSW top score is below
+    `exact_below` is searched exactly. Those are a small share of traffic, and
+    exact search over the whole corpus is cheap enough to pay for them.
+
+    Returns (scores, rows, how many queries fell back). exact_below=None turns
+    the fallback off.
+    """
+    scores, rows = hnsw.search(queries, k)
+    if exact_below is None:
+        return scores, rows, 0
+    redo = np.flatnonzero(scores[:, 0] < exact_below)
+    if len(redo):
+        scores[redo], rows[redo] = exact.search(queries[redo], k)
+    return scores, rows, len(redo)

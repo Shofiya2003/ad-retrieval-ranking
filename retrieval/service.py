@@ -22,7 +22,7 @@ from adretrieval.v1 import retrieval_pb2, retrieval_pb2_grpc
 from ingestion.clean import clean_text
 from ingestion.embedder import Embedder
 from retrieval.bundle import Bundle
-from retrieval.index import ExactIndex, HNSWIndex
+from retrieval.index import ExactIndex, HNSWIndex, search_with_fallback
 
 SERVICE_NAME = retrieval_pb2.DESCRIPTOR.services_by_name["RetrievalService"].full_name
 MAX_K = 1000
@@ -51,7 +51,10 @@ class RetrievalServicer(retrieval_pb2_grpc.RetrievalServiceServicer):
         hnsw: HNSWIndex,
         exact: ExactIndex,
         max_batch_size: int = DEFAULT_MAX_BATCH_SIZE,
+        exact_below: float | None = None,
     ) -> None:
+        """exact_below: an HNSW query whose best score is under this is
+        searched again exactly (see index.search_with_fallback). None: never."""
         if max_batch_size < 1:
             raise ValueError(f"max_batch_size must be at least 1, got {max_batch_size}")
         # Query vectors from a different model than the ad vectors give
@@ -65,6 +68,7 @@ class RetrievalServicer(retrieval_pb2_grpc.RetrievalServiceServicer):
         self._hnsw = hnsw
         self._exact = exact
         self._max_batch_size = max_batch_size
+        self._exact_below = exact_below
 
     def Retrieve(self, request, context):
         entered = time.perf_counter()
@@ -147,9 +151,13 @@ class RetrievalServicer(retrieval_pb2_grpc.RetrievalServiceServicer):
         # query at its own k. For HNSW, hnswlib widens its beam to max(ef, k),
         # so a query batched with a larger k can only find equal or better
         # neighbours; it's identical whenever the largest k is at most ef.
-        index = self._exact if exact else self._hnsw
         widest = max(queries[i][1] for i in positions)
-        scores, rows = index.search(vectors, widest)
+        if exact:
+            scores, rows = self._exact.search(vectors, widest)
+        else:
+            scores, rows, _ = search_with_fallback(
+                self._hnsw, self._exact, vectors, widest, self._exact_below
+            )
         searched = time.perf_counter()
 
         ad_ids = self._bundle.ad_ids
