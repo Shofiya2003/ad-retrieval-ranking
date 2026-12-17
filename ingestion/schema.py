@@ -39,15 +39,16 @@ CATEGORIES: frozenset[str] = frozenset(
 REQUIRED_FIELDS: tuple[str, ...] = (
     "ad_id",
     "headline",
-    "category",
     "advertiser_id",
     "bid_cpm_usd",
     "created_at",
 )
 
 # Absent is fine; we default it to "" and record a warning. An ad with only a
-# headline is still a servable ad, just a weaker embedding.
-OPTIONAL_FIELDS: tuple[str, ...] = ("description",)
+# headline is still a servable ad, just a weaker embedding. Imported products
+# come with no category, and "we don't know" is more honest than a guess. A
+# category that IS sent must still be one of ours (E009).
+OPTIONAL_FIELDS: tuple[str, ...] = ("description", "category")
 
 # Fields that must arrive as strings. `bid_cpm_usd` is deliberately absent --
 # it gets its own coercion path in clean.py because "4.25" is a fixable
@@ -88,7 +89,7 @@ class AdRecord:
     ad_id: str
     headline: str
     description: str
-    category: str
+    category: str  # one of CATEGORIES, or "" when the source had none
     advertiser_id: str
     bid_cpm_usd: float
     created_at: str  # normalised ISO-8601 UTC

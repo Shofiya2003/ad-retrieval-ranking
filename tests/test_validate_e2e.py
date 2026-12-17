@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from ingestion import rules, schema, validate
+from ingestion import clean, rules, schema, validate
 
 
 @pytest.fixture(autouse=True)
@@ -44,7 +44,7 @@ def fixture_file(tmp_path):
         json.dumps(base(ad_id="ad_002", headline="<b>Everyday  trail runners</b>",
                         bid_cpm_usd="$3.10")),                               # accepted, cleaned
         "{not valid json",                                                   # E001
-        json.dumps({k: v for k, v in base(ad_id="ad_004").items() if k != "category"}),  # E002
+        json.dumps({k: v for k, v in base(ad_id="ad_004").items() if k != "advertiser_id"}),  # E002
         json.dumps(base(ad_id="ad_005", headline=["a", "list"])),            # E003
         json.dumps(base(ad_id="ad_006", headline="   \t ")),                 # E004
         json.dumps(base(ad_id="ad_007", headline="<b>Sale!</b>")),           # E005
@@ -181,3 +181,20 @@ def test_threshold_override_changes_the_outcome(tmp_path):
     report = json.loads((out_dir / "validation_report.json").read_text())
     assert report["totals"]["accepted"] == 1
     assert report["config"]["bid_max"] == 100.0
+
+
+@pytest.mark.parametrize("change", [lambda r: r.pop("category"), lambda r: r.update(category=None)])
+def test_missing_category_is_accepted_as_empty(change):
+    """Imported products have no category. That is a gap, not a mistake."""
+    raw = base(ad_id="ad_001")
+    change(raw)
+    record, warnings = validate.validate_record(raw, rules.Deduplicator())
+    assert record.category == ""
+    assert clean.W_CATEGORY_MISSING in warnings
+
+
+@pytest.mark.parametrize("category", ["", "  ", "misc"])
+def test_blank_or_unknown_category_is_still_rejected(category):
+    record, violation = validate.validate_record(base(ad_id="ad_001", category=category), rules.Deduplicator())
+    assert record is None
+    assert violation.code == rules.E_UNKNOWN_CATEGORY

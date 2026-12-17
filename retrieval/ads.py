@@ -27,7 +27,7 @@ class AdDetailsError(ValueError):
 @dataclass(frozen=True)
 class AdDetails:
     bid_cpm_usd: float
-    category: str
+    category: str  # "" when the source had none
     advertiser_id: str
 
 
@@ -70,7 +70,8 @@ def parse_details(record: dict, row: int) -> AdDetails:
         raise AdDetailsError(f"row {row}: missing {err}") from err
     if isinstance(bid, bool) or not isinstance(bid, (int, float)) or not math.isfinite(bid) or bid <= 0:
         raise AdDetailsError(f"row {row}: bid_cpm_usd {bid!r}, want a positive number")
-    for name, value in (("category", category), ("advertiser_id", advertiser)):
-        if not isinstance(value, str) or not value:
-            raise AdDetailsError(f"row {row}: {name} {value!r}, want a non-empty string")
+    if not isinstance(category, str):
+        raise AdDetailsError(f"row {row}: category {category!r}, want a string")
+    if not isinstance(advertiser, str) or not advertiser:
+        raise AdDetailsError(f"row {row}: advertiser_id {advertiser!r}, want a non-empty string")
     return AdDetails(bid_cpm_usd=float(bid), category=category, advertiser_id=advertiser)

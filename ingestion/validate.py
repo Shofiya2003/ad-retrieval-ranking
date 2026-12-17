@@ -71,9 +71,15 @@ def validate_record(raw: dict, deduper: rules.Deduplicator):
 
     # Category is lowercased as well as cleaned: "Footwear " and "footwear"
     # are the same category, and case is never meaningful in a taxonomy key.
-    category, w = clean.clean_text(raw["category"])
-    category = category.lower()
-    warnings += w
+    # A source that sends no category is accepted as "". One that sends a blank
+    # or unknown category meant something by it, and is rejected below.
+    category = None
+    if raw.get("category") is None:
+        warnings.append(clean.W_CATEGORY_MISSING)
+    else:
+        category, w = clean.clean_text(raw["category"])
+        category = category.lower()
+        warnings += w
 
     ad_id = raw["ad_id"].strip()
     advertiser_id = raw["advertiser_id"].strip()
@@ -89,7 +95,7 @@ def validate_record(raw: dict, deduper: rules.Deduplicator):
         rules.check_headline(headline),
         rules.check_description(description),
         rules.check_bid(bid, raw["bid_cpm_usd"]),
-        rules.check_category(category),
+        rules.check_category(category) if category is not None else None,
         rules.check_timestamp(created_at, raw["created_at"]),
     ):
         if violation:
@@ -104,7 +110,7 @@ def validate_record(raw: dict, deduper: rules.Deduplicator):
         ad_id=ad_id,
         headline=headline,
         description=description,
-        category=category,
+        category=category or "",
         advertiser_id=advertiser_id,
         bid_cpm_usd=bid,
         created_at=created_at,

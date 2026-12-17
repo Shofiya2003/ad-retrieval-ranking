@@ -206,7 +206,8 @@ def test_unparseable_ad_line(published_root):
         pytest.param(lambda r: r.update(bid_cpm_usd=float("nan")), id="nan-bid"),
         pytest.param(lambda r: r.update(bid_cpm_usd="4.25"), id="text-bid"),
         pytest.param(lambda r: r.update(bid_cpm_usd=True), id="bool-bid"),
-        pytest.param(lambda r: r.update(category=""), id="empty-category"),
+        pytest.param(lambda r: r.update(category=None), id="null-category"),
+        pytest.param(lambda r: r.update(advertiser_id=""), id="empty-advertiser"),
         pytest.param(lambda r: r.pop("advertiser_id"), id="no-advertiser"),
     ],
 )
