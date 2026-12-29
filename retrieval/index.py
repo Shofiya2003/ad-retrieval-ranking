@@ -22,11 +22,16 @@ OpenMP runtime, and with both in one process the first parallel region crashes
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Protocol
 
 import hnswlib
 import numpy as np
+
+
+# Batches one index is expected to search at the same time; sizes its thread pool.
+CONCURRENT_BATCHES = 4
 
 
 class Index(Protocol):
@@ -78,7 +83,21 @@ class ExactIndex:
 class HNSWIndex:
     kind = "hnsw"
 
-    def __init__(self, vectors: np.ndarray, config: HNSWConfig = HNSWConfig()) -> None:
+    def __init__(
+        self, vectors: np.ndarray, config: HNSWConfig = HNSWConfig(), search_threads: int = 1
+    ) -> None:
+        """search_threads: how many threads share one batch's queries. It
+        changes only the speed, never the results: each query is searched on
+        its own either way."""
+        if search_threads < 1:
+            raise ValueError(f"search_threads must be at least 1, got {search_threads}")
+        self.search_threads = search_threads
+        # Shared by every batch being searched, with room for several at once.
+        self._pool = (
+            ThreadPoolExecutor(search_threads * CONCURRENT_BATCHES, thread_name_prefix="hnsw")
+            if search_threads > 1
+            else None
+        )
         self.count, self.dim = vectors.shape
         self.config = config
         self._index = hnswlib.Index(space="ip", dim=self.dim)
@@ -96,11 +115,19 @@ class HNSWIndex:
 
     def search(self, queries: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
         k = min(k, self.count)
-        # num_threads=1: concurrency comes from the gRPC pool. hnswlib's
-        # default would fan every single query out over all cores.
-        rows, distances = self._index.knn_query(
-            _as_queries(queries, self.dim), k=k, num_threads=1
-        )
+        queries = _as_queries(queries, self.dim)
+        parts = min(self.search_threads, len(queries))
+        if parts <= 1:
+            return self._search(queries, k)
+        # The batch is split here rather than with knn_query's num_threads,
+        # because hnswlib quietly uses one thread unless there are more than 4
+        # queries per thread: 4 threads would do nothing for a batch of 16.
+        found = list(self._pool.map(lambda q: self._search(q, k), np.array_split(queries, parts)))
+        return np.concatenate([s for s, _ in found]), np.concatenate([r for _, r in found])
+
+    def _search(self, queries: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
+        # num_threads=1: hnswlib's default would fan out over all cores.
+        rows, distances = self._index.knn_query(queries, k=k, num_threads=1)
         # hnswlib's "ip" space reports 1 - dot product as a distance.
         return 1.0 - distances, rows.astype(np.int64)
 
