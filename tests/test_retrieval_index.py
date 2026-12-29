@@ -162,3 +162,26 @@ def test_exact_search_agrees_with_the_python_ground_truth():
         expected = query["top_k"]
         assert [loaded.ad_ids[r] for r in rows[0]] == [hit["ad_id"] for hit in expected]
         assert np.allclose(scores[0], [hit["score"] for hit in expected], atol=1e-5)
+
+
+@pytest.mark.parametrize("size", [1, 3, 16, 50])
+def test_search_threads_change_nothing_but_speed(vectors, hnsw, queries, size):
+    threaded = HNSWIndex(vectors, SMALL, search_threads=4)
+    scores, rows = threaded.search(queries[:size], 10)
+    want_scores, want_rows = hnsw.search(queries[:size], 10)
+    assert np.array_equal(rows, want_rows)
+    assert np.array_equal(scores, want_scores)
+
+
+def test_threaded_batches_searched_at_once_keep_their_own_answers(vectors, hnsw, queries):
+    threaded = HNSWIndex(vectors, SMALL, search_threads=4)
+    batches = [queries[i : i + 10] for i in range(0, 50, 5)]
+    with ThreadPoolExecutor(8) as pool:
+        got = list(pool.map(lambda b: threaded.search(b, 10)[1], batches))
+    for batch, rows in zip(batches, got):
+        assert np.array_equal(rows, hnsw.search(batch, 10)[1])
+
+
+def test_search_threads_must_be_positive(vectors):
+    with pytest.raises(ValueError, match="search_threads"):
+        HNSWIndex(vectors, SMALL, search_threads=0)

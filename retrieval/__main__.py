@@ -81,6 +81,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ef-search", type=int, default=defaults.ef_search)
     parser.add_argument("--seed", type=int, default=defaults.seed)
     parser.add_argument(
+        "--search-threads",
+        type=int,
+        default=4,
+        help="threads that share one batch's HNSW searches; changes speed, not results",
+    )
+    parser.add_argument(
         "--exact-below",
         type=score_or_off,
         default=DEFAULT_EXACT_BELOW,
@@ -110,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         config = HNSWConfig(
             m=args.m, ef_construction=args.ef_construction, ef_search=args.ef_search, seed=args.seed
         )
-        hnsw = HNSWIndex(bundle.vectors, config)
+        hnsw = HNSWIndex(bundle.vectors, config, args.search_threads)
         exact = ExactIndex(bundle.vectors)
         built = time.perf_counter()
 
@@ -146,7 +152,8 @@ def main(argv: list[str] | None = None) -> int:
         f"   exact fallback below {args.exact_below if args.exact_below is not None else 'off'}"
     )
     print(
-        f"serving   {args.host}:{port}   {args.threads} threads   max batch {args.max_batch_size}",
+        f"serving   {args.host}:{port}   {args.threads} threads   "
+        f"{args.search_threads} search threads   max batch {args.max_batch_size}",
         flush=True,
     )
 
