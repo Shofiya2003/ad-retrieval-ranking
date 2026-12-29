@@ -27,6 +27,7 @@ from retrieval.index import ExactIndex, HNSWIndex, search_with_fallback
 
 SERVICE_NAME = retrieval_pb2.DESCRIPTOR.services_by_name["RetrievalService"].full_name
 MAX_K = 1000
+MAX_GET_ADS = 100
 DEFAULT_MAX_BATCH_SIZE = 64
 
 QueryError = retrieval_pb2.QueryError
@@ -75,6 +76,7 @@ class RetrievalServicer(retrieval_pb2_grpc.RetrievalServiceServicer):
         self._max_batch_size = max_batch_size
         self._exact_below = exact_below
         self._ads: AdStore = bundle.ads if ads is None else ads
+        self._row_of = {ad_id: row for row, ad_id in enumerate(bundle.ad_ids)}
 
     def Retrieve(self, request, context):
         entered = time.perf_counter()
@@ -186,6 +188,30 @@ class RetrievalServicer(retrieval_pb2_grpc.RetrievalServiceServicer):
                 ]
             )
         return outcomes, embedded - started, searched - embedded
+
+    def GetAds(self, request, context):
+        if request.bundle_version != self._bundle.version:
+            context.abort(
+                grpc.StatusCode.FAILED_PRECONDITION,
+                f"ids are from bundle {request.bundle_version!r}, serving {self._bundle.version!r}",
+            )
+        if not 1 <= len(request.ad_ids) <= MAX_GET_ADS:
+            context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                f"{len(request.ad_ids)} ad ids, want 1..{MAX_GET_ADS}",
+            )
+        ads = []
+        for ad_id in request.ad_ids:
+            row = self._row_of.get(ad_id)
+            if row is None:
+                context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"unknown ad id {ad_id!r}")
+            text = self._bundle.texts[row]
+            ads.append(
+                retrieval_pb2.AdText(
+                    ad_id=ad_id, headline=text.headline, description=text.description
+                )
+            )
+        return retrieval_pb2.GetAdsResponse(ads=ads, bundle_version=self._bundle.version)
 
     def GetInfo(self, request, context):
         config = self._hnsw.config

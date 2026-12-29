@@ -31,6 +31,14 @@ service RetrievalService {
   // What this server is serving. Clients compare it with their own bundle
   // manifest before sending traffic, and refuse on any mismatch.
   rpc GetInfo(GetInfoRequest) returns (GetInfoResponse);
+
+  // The headline and description of ads, by id, for showing a ranked result
+  // to a person. Not on the ranking path: the serving layer calls it only for
+  // the final top k, and only when a request asks for text.
+  // ads[i] answers ad_ids[i]. INVALID_ARGUMENT for an empty or oversized
+  // list or an unknown id; FAILED_PRECONDITION when bundle_version is not the
+  // bundle served here, since the ids would then name different ads.
+  rpc GetAds(GetAdsRequest) returns (GetAdsResponse);
 }
 
 message RetrieveRequest {
@@ -136,4 +144,24 @@ message GetInfoResponse {
   // Largest RetrieveBatch this server accepts. A client whose own batch
   // limit is higher should refuse to start rather than fail every big batch.
   uint32 max_batch_size = 10;
+}
+
+message GetAdsRequest {
+  // 1..100 ids, as returned in Hit.ad_id.
+  repeated string ad_ids = 1;
+  // The bundle the ids came from.
+  string bundle_version = 2;
+}
+
+message AdText {
+  string ad_id = 1;
+  string headline = 2;
+  // May be empty: not every ad has one.
+  string description = 3;
+}
+
+message GetAdsResponse {
+  // Same length and order as GetAdsRequest.ad_ids.
+  repeated AdText ads = 1;
+  string bundle_version = 2;
 }

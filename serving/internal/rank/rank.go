@@ -18,6 +18,9 @@ type Request struct {
 	ID    string
 	Query string
 	K     int
+	// Fill in each returned ad's headline and description. Only for
+	// showing results to a person: it costs one more RPC.
+	IncludeText bool
 }
 
 type Ad struct {
@@ -30,6 +33,21 @@ type Ad struct {
 	BidCPMUSD    float64 `json:"bid_cpm_usd"`
 	Category     string  `json:"category"`
 	AdvertiserID string  `json:"advertiser_id"`
+	// Set only when the request asked for text.
+	Headline    string `json:"headline,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// AdText is what a person reads about an ad.
+type AdText struct {
+	Headline    string
+	Description string
+}
+
+// TextSource looks up ads' text by id. texts[i] answers ids[i]. bundle is
+// the bundle the ids came from; ids from any other bundle are refused.
+type TextSource interface {
+	AdTexts(ctx context.Context, bundle string, ids []string) ([]AdText, error)
 }
 
 type Response struct {
@@ -42,6 +60,10 @@ type Response struct {
 	// Where the time went, when the Ranker knows. Nil for rankers that
 	// don't measure (Fake).
 	Timing *Timing
+	// Why the ads have no text although the request asked for it. The ads
+	// themselves are still right: text is for display, so failing to fetch
+	// it doesn't fail the request.
+	TextError string
 }
 
 // Timing breaks one request's time into stages:

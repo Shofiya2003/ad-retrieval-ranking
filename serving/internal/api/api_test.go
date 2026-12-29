@@ -337,3 +337,29 @@ func TestConcurrentRequestsGetTheirOwnAnswers(t *testing.T) {
 		t.Error(e)
 	}
 }
+
+func TestIncludeTextReachesTheRankerAndTextComesBack(t *testing.T) {
+	var got rank.Request
+	s := newServer(t, rankerFunc(func(_ context.Context, req rank.Request) (rank.Response, error) {
+		got = req
+		return rank.Response{BundleVersion: "v1", Ads: []rank.Ad{{AdID: "ad-1", Headline: "Trail boots", Description: "Grippy."}}}, nil
+	}))
+	rec := post(t, s, `{"query": "boots", "include_text": true}`)
+	if rec.Code != http.StatusOK || !got.IncludeText {
+		t.Fatalf("status %d, include_text reached ranker: %v", rec.Code, got.IncludeText)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"headline":"Trail boots"`) || !strings.Contains(body, `"description":"Grippy."`) {
+		t.Errorf("text missing from %s", body)
+	}
+
+	// Without it, the fields are left out entirely.
+	s = newServer(t, rankerFunc(func(_ context.Context, req rank.Request) (rank.Response, error) {
+		got = req
+		return rank.Response{BundleVersion: "v1", Ads: []rank.Ad{{AdID: "ad-1"}}}, nil
+	}))
+	rec = post(t, s, `{"query": "boots"}`)
+	if got.IncludeText || strings.Contains(rec.Body.String(), "headline") || strings.Contains(rec.Body.String(), "text_error") {
+		t.Errorf("include_text %v, body %s", got.IncludeText, rec.Body)
+	}
+}

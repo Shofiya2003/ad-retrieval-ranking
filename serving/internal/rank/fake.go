@@ -43,6 +43,9 @@ func (f Fake) Rank(ctx context.Context, req Request) (Response, error) {
 			Category:     "fake",
 			AdvertiserID: "fake",
 		}
+		if req.IncludeText {
+			ads[i].Headline = fmt.Sprintf("Fake ad %d for %q", i, req.Query)
+		}
 	}
 	return Response{BundleVersion: FakeBundleVersion, Ads: ads}, nil
 }

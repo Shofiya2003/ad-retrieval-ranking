@@ -49,6 +49,11 @@ class RetrievalServiceStub:
                 request_serializer=adretrieval_dot_v1_dot_retrieval__pb2.GetInfoRequest.SerializeToString,
                 response_deserializer=adretrieval_dot_v1_dot_retrieval__pb2.GetInfoResponse.FromString,
                 _registered_method=True)
+        self.GetAds = channel.unary_unary(
+                '/adretrieval.v1.RetrievalService/GetAds',
+                request_serializer=adretrieval_dot_v1_dot_retrieval__pb2.GetAdsRequest.SerializeToString,
+                response_deserializer=adretrieval_dot_v1_dot_retrieval__pb2.GetAdsResponse.FromString,
+                _registered_method=True)
 
 
 class RetrievalServiceServicer:
@@ -87,6 +92,18 @@ class RetrievalServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def GetAds(self, request, context):
+        """The headline and description of ads, by id, for showing a ranked result
+        to a person. Not on the ranking path: the serving layer calls it only for
+        the final top k, and only when a request asks for text.
+        ads[i] answers ad_ids[i]. INVALID_ARGUMENT for an empty or oversized
+        list or an unknown id; FAILED_PRECONDITION when bundle_version is not the
+        bundle served here, since the ids would then name different ads.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_RetrievalServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -104,6 +121,11 @@ def add_RetrievalServiceServicer_to_server(servicer, server):
                     servicer.GetInfo,
                     request_deserializer=adretrieval_dot_v1_dot_retrieval__pb2.GetInfoRequest.FromString,
                     response_serializer=adretrieval_dot_v1_dot_retrieval__pb2.GetInfoResponse.SerializeToString,
+            ),
+            'GetAds': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetAds,
+                    request_deserializer=adretrieval_dot_v1_dot_retrieval__pb2.GetAdsRequest.FromString,
+                    response_serializer=adretrieval_dot_v1_dot_retrieval__pb2.GetAdsResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -187,6 +209,33 @@ class RetrievalService:
             '/adretrieval.v1.RetrievalService/GetInfo',
             adretrieval_dot_v1_dot_retrieval__pb2.GetInfoRequest.SerializeToString,
             adretrieval_dot_v1_dot_retrieval__pb2.GetInfoResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetAds(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/adretrieval.v1.RetrievalService/GetAds',
+            adretrieval_dot_v1_dot_retrieval__pb2.GetAdsRequest.SerializeToString,
+            adretrieval_dot_v1_dot_retrieval__pb2.GetAdsResponse.FromString,
             options,
             channel_credentials,
             insecure,

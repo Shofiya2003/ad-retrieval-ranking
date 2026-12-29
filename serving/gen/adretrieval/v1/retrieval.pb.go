@@ -783,6 +783,174 @@ func (x *GetInfoResponse) GetMaxBatchSize() uint32 {
 	return 0
 }
 
+type GetAdsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 1..100 ids, as returned in Hit.ad_id.
+	AdIds []string `protobuf:"bytes,1,rep,name=ad_ids,json=adIds,proto3" json:"ad_ids,omitempty"`
+	// The bundle the ids came from.
+	BundleVersion string `protobuf:"bytes,2,opt,name=bundle_version,json=bundleVersion,proto3" json:"bundle_version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAdsRequest) Reset() {
+	*x = GetAdsRequest{}
+	mi := &file_adretrieval_v1_retrieval_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAdsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAdsRequest) ProtoMessage() {}
+
+func (x *GetAdsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_adretrieval_v1_retrieval_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAdsRequest.ProtoReflect.Descriptor instead.
+func (*GetAdsRequest) Descriptor() ([]byte, []int) {
+	return file_adretrieval_v1_retrieval_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *GetAdsRequest) GetAdIds() []string {
+	if x != nil {
+		return x.AdIds
+	}
+	return nil
+}
+
+func (x *GetAdsRequest) GetBundleVersion() string {
+	if x != nil {
+		return x.BundleVersion
+	}
+	return ""
+}
+
+type AdText struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	AdId     string                 `protobuf:"bytes,1,opt,name=ad_id,json=adId,proto3" json:"ad_id,omitempty"`
+	Headline string                 `protobuf:"bytes,2,opt,name=headline,proto3" json:"headline,omitempty"`
+	// May be empty: not every ad has one.
+	Description   string `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AdText) Reset() {
+	*x = AdText{}
+	mi := &file_adretrieval_v1_retrieval_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AdText) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AdText) ProtoMessage() {}
+
+func (x *AdText) ProtoReflect() protoreflect.Message {
+	mi := &file_adretrieval_v1_retrieval_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AdText.ProtoReflect.Descriptor instead.
+func (*AdText) Descriptor() ([]byte, []int) {
+	return file_adretrieval_v1_retrieval_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *AdText) GetAdId() string {
+	if x != nil {
+		return x.AdId
+	}
+	return ""
+}
+
+func (x *AdText) GetHeadline() string {
+	if x != nil {
+		return x.Headline
+	}
+	return ""
+}
+
+func (x *AdText) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+type GetAdsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Same length and order as GetAdsRequest.ad_ids.
+	Ads           []*AdText `protobuf:"bytes,1,rep,name=ads,proto3" json:"ads,omitempty"`
+	BundleVersion string    `protobuf:"bytes,2,opt,name=bundle_version,json=bundleVersion,proto3" json:"bundle_version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAdsResponse) Reset() {
+	*x = GetAdsResponse{}
+	mi := &file_adretrieval_v1_retrieval_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAdsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAdsResponse) ProtoMessage() {}
+
+func (x *GetAdsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_adretrieval_v1_retrieval_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAdsResponse.ProtoReflect.Descriptor instead.
+func (*GetAdsResponse) Descriptor() ([]byte, []int) {
+	return file_adretrieval_v1_retrieval_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *GetAdsResponse) GetAds() []*AdText {
+	if x != nil {
+		return x.Ads
+	}
+	return nil
+}
+
+func (x *GetAdsResponse) GetBundleVersion() string {
+	if x != nil {
+		return x.BundleVersion
+	}
+	return ""
+}
+
 var File_adretrieval_v1_retrieval_proto protoreflect.FileDescriptor
 
 const file_adretrieval_v1_retrieval_proto_rawDesc = "" +
@@ -848,11 +1016,22 @@ const file_adretrieval_v1_retrieval_proto_rawDesc = "" +
 	"\x14hnsw_ef_construction\x18\b \x01(\rR\x12hnswEfConstruction\x123\n" +
 	"\x16hnsw_ef_search_default\x18\t \x01(\rR\x13hnswEfSearchDefault\x12$\n" +
 	"\x0emax_batch_size\x18\n" +
-	" \x01(\rR\fmaxBatchSize2\x8b\x02\n" +
+	" \x01(\rR\fmaxBatchSize\"M\n" +
+	"\rGetAdsRequest\x12\x15\n" +
+	"\x06ad_ids\x18\x01 \x03(\tR\x05adIds\x12%\n" +
+	"\x0ebundle_version\x18\x02 \x01(\tR\rbundleVersion\"[\n" +
+	"\x06AdText\x12\x13\n" +
+	"\x05ad_id\x18\x01 \x01(\tR\x04adId\x12\x1a\n" +
+	"\bheadline\x18\x02 \x01(\tR\bheadline\x12 \n" +
+	"\vdescription\x18\x03 \x01(\tR\vdescription\"a\n" +
+	"\x0eGetAdsResponse\x12(\n" +
+	"\x03ads\x18\x01 \x03(\v2\x16.adretrieval.v1.AdTextR\x03ads\x12%\n" +
+	"\x0ebundle_version\x18\x02 \x01(\tR\rbundleVersion2\xd4\x02\n" +
 	"\x10RetrievalService\x12M\n" +
 	"\bRetrieve\x12\x1f.adretrieval.v1.RetrieveRequest\x1a .adretrieval.v1.RetrieveResponse\x12\\\n" +
 	"\rRetrieveBatch\x12$.adretrieval.v1.RetrieveBatchRequest\x1a%.adretrieval.v1.RetrieveBatchResponse\x12J\n" +
-	"\aGetInfo\x12\x1e.adretrieval.v1.GetInfoRequest\x1a\x1f.adretrieval.v1.GetInfoResponseBTZRgithub.com/Shofiya2003/ad-retrieval-ranking/serving/gen/adretrieval/v1;retrievalv1b\x06proto3"
+	"\aGetInfo\x12\x1e.adretrieval.v1.GetInfoRequest\x1a\x1f.adretrieval.v1.GetInfoResponse\x12G\n" +
+	"\x06GetAds\x12\x1d.adretrieval.v1.GetAdsRequest\x1a\x1e.adretrieval.v1.GetAdsResponseBTZRgithub.com/Shofiya2003/ad-retrieval-ranking/serving/gen/adretrieval/v1;retrievalv1b\x06proto3"
 
 var (
 	file_adretrieval_v1_retrieval_proto_rawDescOnce sync.Once
@@ -867,7 +1046,7 @@ func file_adretrieval_v1_retrieval_proto_rawDescGZIP() []byte {
 }
 
 var file_adretrieval_v1_retrieval_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_adretrieval_v1_retrieval_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_adretrieval_v1_retrieval_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_adretrieval_v1_retrieval_proto_goTypes = []any{
 	(QueryError_Code)(0),          // 0: adretrieval.v1.QueryError.Code
 	(*RetrieveRequest)(nil),       // 1: adretrieval.v1.RetrieveRequest
@@ -880,6 +1059,9 @@ var file_adretrieval_v1_retrieval_proto_goTypes = []any{
 	(*QueryError)(nil),            // 8: adretrieval.v1.QueryError
 	(*GetInfoRequest)(nil),        // 9: adretrieval.v1.GetInfoRequest
 	(*GetInfoResponse)(nil),       // 10: adretrieval.v1.GetInfoResponse
+	(*GetAdsRequest)(nil),         // 11: adretrieval.v1.GetAdsRequest
+	(*AdText)(nil),                // 12: adretrieval.v1.AdText
+	(*GetAdsResponse)(nil),        // 13: adretrieval.v1.GetAdsResponse
 }
 var file_adretrieval_v1_retrieval_proto_depIdxs = []int32{
 	2,  // 0: adretrieval.v1.RetrieveResponse.hits:type_name -> adretrieval.v1.Hit
@@ -888,17 +1070,20 @@ var file_adretrieval_v1_retrieval_proto_depIdxs = []int32{
 	2,  // 3: adretrieval.v1.QueryResult.hits:type_name -> adretrieval.v1.Hit
 	8,  // 4: adretrieval.v1.QueryResult.error:type_name -> adretrieval.v1.QueryError
 	0,  // 5: adretrieval.v1.QueryError.code:type_name -> adretrieval.v1.QueryError.Code
-	1,  // 6: adretrieval.v1.RetrievalService.Retrieve:input_type -> adretrieval.v1.RetrieveRequest
-	4,  // 7: adretrieval.v1.RetrievalService.RetrieveBatch:input_type -> adretrieval.v1.RetrieveBatchRequest
-	9,  // 8: adretrieval.v1.RetrievalService.GetInfo:input_type -> adretrieval.v1.GetInfoRequest
-	3,  // 9: adretrieval.v1.RetrievalService.Retrieve:output_type -> adretrieval.v1.RetrieveResponse
-	6,  // 10: adretrieval.v1.RetrievalService.RetrieveBatch:output_type -> adretrieval.v1.RetrieveBatchResponse
-	10, // 11: adretrieval.v1.RetrievalService.GetInfo:output_type -> adretrieval.v1.GetInfoResponse
-	9,  // [9:12] is the sub-list for method output_type
-	6,  // [6:9] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	12, // 6: adretrieval.v1.GetAdsResponse.ads:type_name -> adretrieval.v1.AdText
+	1,  // 7: adretrieval.v1.RetrievalService.Retrieve:input_type -> adretrieval.v1.RetrieveRequest
+	4,  // 8: adretrieval.v1.RetrievalService.RetrieveBatch:input_type -> adretrieval.v1.RetrieveBatchRequest
+	9,  // 9: adretrieval.v1.RetrievalService.GetInfo:input_type -> adretrieval.v1.GetInfoRequest
+	11, // 10: adretrieval.v1.RetrievalService.GetAds:input_type -> adretrieval.v1.GetAdsRequest
+	3,  // 11: adretrieval.v1.RetrievalService.Retrieve:output_type -> adretrieval.v1.RetrieveResponse
+	6,  // 12: adretrieval.v1.RetrievalService.RetrieveBatch:output_type -> adretrieval.v1.RetrieveBatchResponse
+	10, // 13: adretrieval.v1.RetrievalService.GetInfo:output_type -> adretrieval.v1.GetInfoResponse
+	13, // 14: adretrieval.v1.RetrievalService.GetAds:output_type -> adretrieval.v1.GetAdsResponse
+	11, // [11:15] is the sub-list for method output_type
+	7,  // [7:11] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_adretrieval_v1_retrieval_proto_init() }
@@ -912,7 +1097,7 @@ func file_adretrieval_v1_retrieval_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_adretrieval_v1_retrieval_proto_rawDesc), len(file_adretrieval_v1_retrieval_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   10,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
