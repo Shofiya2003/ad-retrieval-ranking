@@ -12,11 +12,14 @@
 // RetrieveBatch call per free replica slot. -unbatched sends one RPC per
 // request instead (the baseline to compare against), and -fake answers from
 // made-up data without any replica.
+//
+// GET / serves a status page (serving/web) for trying queries, running load
+// tests against this server, and reading the offline measurements; see
+// debug.go for its endpoints.
 package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -30,6 +33,7 @@ import (
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/api"
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/batch"
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/config"
+	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/loadtest"
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/rank"
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/ranking"
 	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/retrieval"
@@ -46,6 +50,7 @@ func run() error {
 	configPath := flag.String("config", "", "path to a JSON config file (default: built-in local settings)")
 	fake := flag.Bool("fake", false, "answer from made-up data instead of the retrieval replicas")
 	unbatched := flag.Bool("unbatched", false, "send one RPC per request instead of batching (baseline)")
+	evalDir := flag.String("eval-dir", "../data/eval", "offline measurements for the status page (bench.json, relevance.json, ...); \"\" for none")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -62,6 +67,7 @@ func run() error {
 
 	var ranker rank.Ranker
 	var timings *batch.Batcher // set when batching, for /debug/timings
+	var info retrieval.Info    // what the replicas serve, for the status page
 	if *fake {
 		ranker = rank.Fake{}
 		log.Warn("using the fake ranker: responses are made up, bundle_version is \"fake\"")
@@ -79,6 +85,7 @@ func run() error {
 				c.Close()
 			}
 		}()
+		info = clients[0].Info() // DialAll checked they all serve the same bundle
 		for _, c := range clients {
 			info := c.Info()
 			log.Info("replica ready", "replica", c.Name(), "bundle_version", info.BundleVersion,
@@ -114,19 +121,15 @@ func run() error {
 			retriever = batcher
 			timings = batcher
 		}
-		if ranker, err = ranking.New(retriever, cfg.Ranking); err != nil {
+		pipeline, err := ranking.New(retriever, cfg.Ranking)
+		if err != nil {
 			return err
 		}
-	}
-
-	srv := api.New(ranker, cfg.Request, log)
-	httpServer := &http.Server{
-		Addr:              cfg.HTTP.Addr,
-		Handler:           withDebug(srv.Routes(), timings, log),
-		ReadHeaderTimeout: cfg.HTTP.ReadHeaderTimeout.Std(),
-		ReadTimeout:       cfg.HTTP.ReadTimeout.Std(),
-		WriteTimeout:      cfg.HTTP.WriteTimeout.Std(),
-		IdleTimeout:       cfg.HTTP.IdleTimeout.Std(),
+		texts, err := retrieval.NewTextLookup(clients)
+		if err != nil {
+			return err
+		}
+		ranker = pipeline.WithTexts(texts)
 	}
 
 	// Bind before reporting ready, so a port clash fails startup loudly
@@ -134,6 +137,27 @@ func run() error {
 	ln, err := net.Listen("tcp", cfg.HTTP.Addr)
 	if err != nil {
 		return err
+	}
+
+	// Load tests started from the status page go through this server's own
+	// HTTP port, the same path a real client takes. They share the CPU with
+	// the server, so cmd/loadgen in a separate process gives cleaner numbers.
+	selfURL := fmt.Sprintf("http://127.0.0.1:%d/v1/rank", ln.Addr().(*net.TCPAddr).Port)
+	var resetTimings func()
+	if timings != nil {
+		resetTimings = timings.ResetTimings
+	}
+	dbg := &debug{cfg: cfg, batcher: timings, info: info, evalDir: *evalDir, log: log,
+		load: loadtest.NewRunner(selfURL, resetTimings)}
+
+	srv := api.New(ranker, cfg.Request, log)
+	httpServer := &http.Server{
+		Addr:              cfg.HTTP.Addr,
+		Handler:           dbg.routes(srv.Routes()),
+		ReadHeaderTimeout: cfg.HTTP.ReadHeaderTimeout.Std(),
+		ReadTimeout:       cfg.HTTP.ReadTimeout.Std(),
+		WriteTimeout:      cfg.HTTP.WriteTimeout.Std(),
+		IdleTimeout:       cfg.HTTP.IdleTimeout.Std(),
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -155,6 +179,7 @@ func run() error {
 	// Shutdown order: report not-ready first so load balancers stop sending
 	// new work, then let in-flight requests finish within the timeout.
 	log.Info("shutting down", "timeout", cfg.HTTP.ShutdownTimeout.String())
+	dbg.load.Stop()
 	srv.SetReady(false)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.HTTP.ShutdownTimeout.Std())
 	defer cancel()
@@ -166,43 +191,4 @@ func run() error {
 	}
 	log.Info("stopped")
 	return nil
-}
-
-// withDebug adds /debug/timings and /debug/samples next to the API when the
-// batcher is in use. GET /debug/timings reports where requests spent their
-// time, grouped by outcome; DELETE starts a fresh window (the load generator
-// does this before a run). GET /debug/samples returns the raw records.
-// It's on the same port as the API, which is fine locally; a production
-// server would put it on an internal port or export metrics instead.
-func withDebug(routes http.Handler, b *batch.Batcher, log *slog.Logger) http.Handler {
-	if b == nil {
-		return routes
-	}
-	mux := http.NewServeMux()
-	mux.Handle("/", routes)
-	mux.HandleFunc("GET /debug/timings", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(b.Timings()); err != nil {
-			log.Error("encode timings", "err", err)
-		}
-	})
-	mux.HandleFunc("DELETE /debug/timings", func(w http.ResponseWriter, _ *http.Request) {
-		b.ResetTimings()
-		w.WriteHeader(http.StatusNoContent)
-	})
-	// One JSON record per request in the current window, for comparing late
-	// requests with on-time ones (batch size, replica, load, query length).
-	mux.HandleFunc("GET /debug/samples", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/x-ndjson")
-		enc := json.NewEncoder(w)
-		for _, s := range b.Samples() {
-			if err := enc.Encode(s); err != nil {
-				log.Error("encode samples", "err", err)
-				return
-			}
-		}
-	})
-	return mux
 }
