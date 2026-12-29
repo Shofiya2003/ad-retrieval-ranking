@@ -399,3 +399,41 @@ def test_concurrent_batches_each_get_their_own_answers(stub):
             for (request_id, top), row in zip(answers, rows):
                 assert request_id.endswith(f"-{row}")
                 assert top == f"ad_{row:05d}"
+
+
+# --- GetAds -------------------------------------------------------------------
+
+
+def test_get_ads_returns_each_ads_text_in_order(stub, loaded):
+    ids = ["ad_00004", "ad_00001", "ad_00004"]
+    response = stub.GetAds(pb.GetAdsRequest(ad_ids=ids, bundle_version=loaded.version))
+
+    assert [a.ad_id for a in response.ads] == ids
+    want = make_ad(4)
+    assert response.ads[0].headline == want["headline"]
+    assert response.ads[0].description == want["description"]
+    assert response.ads[1].headline == make_ad(1)["headline"]
+    assert response.bundle_version == loaded.version
+
+
+def test_get_ads_text_matches_what_retrieve_found(stub, loaded):
+    hits = stub.Retrieve(pb.RetrieveRequest(query=ad_text(2), k=3)).hits
+    response = stub.GetAds(
+        pb.GetAdsRequest(ad_ids=[h.ad_id for h in hits], bundle_version=loaded.version)
+    )
+    assert response.ads[0].headline == make_ad(2)["headline"]
+
+
+def test_get_ads_refuses_ids_from_another_bundle(stub):
+    with pytest.raises(grpc.RpcError) as err:
+        stub.GetAds(pb.GetAdsRequest(ad_ids=["ad_00001"], bundle_version="some-other-bundle"))
+    assert err.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+
+
+@pytest.mark.parametrize(
+    "ids", [[], ["ad_00001"] * 101, ["ad_00001", "no_such_ad"]], ids=["empty", "too-many", "unknown"]
+)
+def test_get_ads_bad_requests_are_invalid_argument(stub, loaded, ids):
+    with pytest.raises(grpc.RpcError) as err:
+        stub.GetAds(pb.GetAdsRequest(ad_ids=ids, bundle_version=loaded.version))
+    assert err.value.code() == grpc.StatusCode.INVALID_ARGUMENT

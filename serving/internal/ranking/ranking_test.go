@@ -125,3 +125,65 @@ func TestNewRejectsBadSettings(t *testing.T) {
 		t.Error("accepted zero candidates")
 	}
 }
+
+// stubTexts answers with "text of <id>" and remembers what it was asked.
+type stubTexts struct {
+	err    error
+	bundle string
+	ids    []string
+}
+
+func (s *stubTexts) AdTexts(_ context.Context, bundle string, ids []string) ([]rank.AdText, error) {
+	s.bundle, s.ids = bundle, ids
+	if s.err != nil {
+		return nil, s.err
+	}
+	out := make([]rank.AdText, len(ids))
+	for i, id := range ids {
+		out[i] = rank.AdText{Headline: "text of " + id, Description: "about " + id}
+	}
+	return out, nil
+}
+
+func TestTextIsFetchedForTheFinalAdsOnly(t *testing.T) {
+	r := &stubRetriever{resp: rank.Response{BundleVersion: "b1", Ads: []rank.Ad{ad("a", 0.9, 1), ad("b", 0.8, 3), ad("c", 0.2, 50)}}}
+	texts := &stubTexts{}
+	resp, err := pipeline(t, r).WithTexts(texts).Rank(context.Background(), rank.Request{Query: "q", K: 1, IncludeText: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(texts.ids, []string{"b"}) || texts.bundle != "b1" {
+		t.Fatalf("looked up %v from %q, want [b] from b1", texts.ids, texts.bundle)
+	}
+	if resp.Ads[0].Headline != "text of b" || resp.Ads[0].Description != "about b" || resp.TextError != "" {
+		t.Errorf("got %+v, text error %q", resp.Ads[0], resp.TextError)
+	}
+}
+
+func TestNoTextUnlessAsked(t *testing.T) {
+	r := &stubRetriever{resp: rank.Response{Ads: []rank.Ad{ad("a", 0.9, 1)}}}
+	texts := &stubTexts{}
+	resp, err := pipeline(t, r).WithTexts(texts).Rank(context.Background(), rank.Request{Query: "q", K: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if texts.ids != nil || resp.Ads[0].Headline != "" {
+		t.Errorf("text fetched without being asked: %v %+v", texts.ids, resp.Ads[0])
+	}
+}
+
+func TestFailedTextLookupStillReturnsTheAds(t *testing.T) {
+	r := &stubRetriever{resp: rank.Response{Ads: []rank.Ad{ad("a", 0.9, 1)}}}
+	for name, p := range map[string]*Pipeline{
+		"lookup fails": pipeline(t, r).WithTexts(&stubTexts{err: errors.New("replica down")}),
+		"no source":    pipeline(t, r),
+	} {
+		resp, err := p.Rank(context.Background(), rank.Request{Query: "q", K: 1, IncludeText: true})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(resp.Ads) != 1 || resp.Ads[0].Headline != "" || resp.TextError == "" {
+			t.Errorf("%s: got %+v, text error %q", name, resp.Ads, resp.TextError)
+		}
+	}
+}

@@ -29,6 +29,7 @@ const (
 	RetrievalService_Retrieve_FullMethodName      = "/adretrieval.v1.RetrievalService/Retrieve"
 	RetrievalService_RetrieveBatch_FullMethodName = "/adretrieval.v1.RetrievalService/RetrieveBatch"
 	RetrievalService_GetInfo_FullMethodName       = "/adretrieval.v1.RetrievalService/GetInfo"
+	RetrievalService_GetAds_FullMethodName        = "/adretrieval.v1.RetrievalService/GetAds"
 )
 
 // RetrievalServiceClient is the client API for RetrievalService service.
@@ -53,6 +54,13 @@ type RetrievalServiceClient interface {
 	// What this server is serving. Clients compare it with their own bundle
 	// manifest before sending traffic, and refuse on any mismatch.
 	GetInfo(ctx context.Context, in *GetInfoRequest, opts ...grpc.CallOption) (*GetInfoResponse, error)
+	// The headline and description of ads, by id, for showing a ranked result
+	// to a person. Not on the ranking path: the serving layer calls it only for
+	// the final top k, and only when a request asks for text.
+	// ads[i] answers ad_ids[i]. INVALID_ARGUMENT for an empty or oversized
+	// list or an unknown id; FAILED_PRECONDITION when bundle_version is not the
+	// bundle served here, since the ids would then name different ads.
+	GetAds(ctx context.Context, in *GetAdsRequest, opts ...grpc.CallOption) (*GetAdsResponse, error)
 }
 
 type retrievalServiceClient struct {
@@ -93,6 +101,16 @@ func (c *retrievalServiceClient) GetInfo(ctx context.Context, in *GetInfoRequest
 	return out, nil
 }
 
+func (c *retrievalServiceClient) GetAds(ctx context.Context, in *GetAdsRequest, opts ...grpc.CallOption) (*GetAdsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetAdsResponse)
+	err := c.cc.Invoke(ctx, RetrievalService_GetAds_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // RetrievalServiceServer is the server API for RetrievalService service.
 // All implementations must embed UnimplementedRetrievalServiceServer
 // for forward compatibility.
@@ -115,6 +133,13 @@ type RetrievalServiceServer interface {
 	// What this server is serving. Clients compare it with their own bundle
 	// manifest before sending traffic, and refuse on any mismatch.
 	GetInfo(context.Context, *GetInfoRequest) (*GetInfoResponse, error)
+	// The headline and description of ads, by id, for showing a ranked result
+	// to a person. Not on the ranking path: the serving layer calls it only for
+	// the final top k, and only when a request asks for text.
+	// ads[i] answers ad_ids[i]. INVALID_ARGUMENT for an empty or oversized
+	// list or an unknown id; FAILED_PRECONDITION when bundle_version is not the
+	// bundle served here, since the ids would then name different ads.
+	GetAds(context.Context, *GetAdsRequest) (*GetAdsResponse, error)
 	mustEmbedUnimplementedRetrievalServiceServer()
 }
 
@@ -133,6 +158,9 @@ func (UnimplementedRetrievalServiceServer) RetrieveBatch(context.Context, *Retri
 }
 func (UnimplementedRetrievalServiceServer) GetInfo(context.Context, *GetInfoRequest) (*GetInfoResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetInfo not implemented")
+}
+func (UnimplementedRetrievalServiceServer) GetAds(context.Context, *GetAdsRequest) (*GetAdsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAds not implemented")
 }
 func (UnimplementedRetrievalServiceServer) mustEmbedUnimplementedRetrievalServiceServer() {}
 func (UnimplementedRetrievalServiceServer) testEmbeddedByValue()                          {}
@@ -209,6 +237,24 @@ func _RetrievalService_GetInfo_Handler(srv interface{}, ctx context.Context, dec
 	return interceptor(ctx, in, info, handler)
 }
 
+func _RetrievalService_GetAds_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetAdsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RetrievalServiceServer).GetAds(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: RetrievalService_GetAds_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RetrievalServiceServer).GetAds(ctx, req.(*GetAdsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // RetrievalService_ServiceDesc is the grpc.ServiceDesc for RetrievalService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -227,6 +273,10 @@ var RetrievalService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetInfo",
 			Handler:    _RetrievalService_GetInfo_Handler,
+		},
+		{
+			MethodName: "GetAds",
+			Handler:    _RetrievalService_GetAds_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

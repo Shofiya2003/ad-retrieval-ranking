@@ -60,6 +60,9 @@ func (s *Server) Routes() http.Handler {
 type rankRequest struct {
 	Query string `json:"query"`
 	K     *int   `json:"k"` // pointer: "omitted" means the default, an explicit 0 is an error
+	// Return each ad's headline and description too. For showing results
+	// to a person; it costs one more RPC, so ad traffic leaves it off.
+	IncludeText bool `json:"include_text"`
 }
 
 type rankResponse struct {
@@ -67,7 +70,9 @@ type rankResponse struct {
 	BundleVersion string    `json:"bundle_version"`
 	Degraded      bool      `json:"degraded"`
 	Ads           []rank.Ad `json:"ads"`
-	TimingsMS     timings   `json:"timings_ms"`
+	// Why the ads have no text although include_text was set.
+	TextError string  `json:"text_error,omitempty"`
+	TimingsMS timings `json:"timings_ms"`
 }
 
 // timings is where the request's time went, in milliseconds. Total is
@@ -145,6 +150,7 @@ func (s *Server) handleRank(w http.ResponseWriter, r *http.Request) {
 		BundleVersion: resp.BundleVersion,
 		Degraded:      resp.Degraded,
 		Ads:           ads,
+		TextError:     resp.TextError,
 		TimingsMS:     newTimings(time.Since(start), resp.Timing),
 	})
 	s.logRequest(id, http.StatusOK, start, len(req.Query), req.K, "", resp.Timing)
@@ -213,7 +219,7 @@ func (s *Server) decode(w http.ResponseWriter, r *http.Request) (rank.Request, *
 			return rank.Request{}, badRequest("k must be between 1 and max_k")
 		}
 	}
-	return rank.Request{Query: query, K: k}, nil
+	return rank.Request{Query: query, K: k, IncludeText: in.IncludeText}, nil
 }
 
 // classify turns a Ranker error into the response. clientCtx is the request's

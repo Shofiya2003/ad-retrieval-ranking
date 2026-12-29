@@ -134,3 +134,29 @@ class GetInfoResponse(_message.Message):
     hnsw_ef_search_default: int
     max_batch_size: int
     def __init__(self, bundle_version: _Optional[str] = ..., model_name: _Optional[str] = ..., model_revision: _Optional[str] = ..., dim: _Optional[int] = ..., ad_count: _Optional[int] = ..., index_kind: _Optional[str] = ..., hnsw_m: _Optional[int] = ..., hnsw_ef_construction: _Optional[int] = ..., hnsw_ef_search_default: _Optional[int] = ..., max_batch_size: _Optional[int] = ...) -> None: ...
+
+class GetAdsRequest(_message.Message):
+    __slots__ = ("ad_ids", "bundle_version")
+    AD_IDS_FIELD_NUMBER: _ClassVar[int]
+    BUNDLE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    ad_ids: _containers.RepeatedScalarFieldContainer[str]
+    bundle_version: str
+    def __init__(self, ad_ids: _Optional[_Iterable[str]] = ..., bundle_version: _Optional[str] = ...) -> None: ...
+
+class AdText(_message.Message):
+    __slots__ = ("ad_id", "headline", "description")
+    AD_ID_FIELD_NUMBER: _ClassVar[int]
+    HEADLINE_FIELD_NUMBER: _ClassVar[int]
+    DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
+    ad_id: str
+    headline: str
+    description: str
+    def __init__(self, ad_id: _Optional[str] = ..., headline: _Optional[str] = ..., description: _Optional[str] = ...) -> None: ...
+
+class GetAdsResponse(_message.Message):
+    __slots__ = ("ads", "bundle_version")
+    ADS_FIELD_NUMBER: _ClassVar[int]
+    BUNDLE_VERSION_FIELD_NUMBER: _ClassVar[int]
+    ads: _containers.RepeatedCompositeFieldContainer[AdText]
+    bundle_version: str
+    def __init__(self, ads: _Optional[_Iterable[_Union[AdText, _Mapping]]] = ..., bundle_version: _Optional[str] = ...) -> None: ...

@@ -31,6 +31,14 @@ class AdDetails:
     advertiser_id: str
 
 
+@dataclass(frozen=True)
+class AdText:
+    """What a person reads: never used for ranking, only for showing results."""
+
+    headline: str
+    description: str  # "" when the ad has none
+
+
 class AdStore(Protocol):
     def details(self, rows: Sequence[int]) -> list[AdDetails]:
         """Details for each row, in the same order."""
@@ -75,3 +83,14 @@ def parse_details(record: dict, row: int) -> AdDetails:
     if not isinstance(advertiser, str) or not advertiser:
         raise AdDetailsError(f"row {row}: advertiser_id {advertiser!r}, want a non-empty string")
     return AdDetails(bid_cpm_usd=float(bid), category=category, advertiser_id=advertiser)
+
+
+def parse_text(record: dict, row: int) -> AdText:
+    """The ad's headline and description, for GetAds."""
+    headline = record.get("headline")
+    description = record.get("description", "")
+    if not isinstance(headline, str) or not headline:
+        raise AdDetailsError(f"row {row}: headline {headline!r}, want a non-empty string")
+    if not isinstance(description, str):
+        raise AdDetailsError(f"row {row}: description {description!r}, want a string")
+    return AdText(headline=headline, description=description)

@@ -22,6 +22,7 @@ import (
 type Pipeline struct {
 	retriever rank.Retriever
 	cfg       config.Ranking
+	texts     rank.TextSource // nil: requests for text get none
 }
 
 func New(retriever rank.Retriever, cfg config.Ranking) (*Pipeline, error) {
@@ -32,6 +33,12 @@ func New(retriever rank.Retriever, cfg config.Ranking) (*Pipeline, error) {
 		return nil, fmt.Errorf("ranking: %w", err)
 	}
 	return &Pipeline{retriever: retriever, cfg: cfg}, nil
+}
+
+// WithTexts sets where ad text comes from for requests that ask for it.
+func (p *Pipeline) WithTexts(t rank.TextSource) *Pipeline {
+	p.texts = t
+	return p
 }
 
 // Rank returns the top req.K ads by Score, best first. It returns fewer, or
@@ -45,7 +52,32 @@ func (p *Pipeline) Rank(ctx context.Context, req rank.Request) (rank.Response, e
 		return rank.Response{}, err
 	}
 	resp.Ads = top(resp.Ads, k, float32(p.cfg.MinSimilarity))
+	if req.IncludeText && len(resp.Ads) > 0 {
+		p.addText(ctx, &resp)
+	}
 	return resp, nil
+}
+
+// addText fills in the final ads' text, within the request's deadline. On
+// failure the ads go out without it, and resp.TextError says why.
+func (p *Pipeline) addText(ctx context.Context, resp *rank.Response) {
+	if p.texts == nil {
+		resp.TextError = "ad text is not available from this server"
+		return
+	}
+	ids := make([]string, len(resp.Ads))
+	for i, ad := range resp.Ads {
+		ids[i] = ad.AdID
+	}
+	texts, err := p.texts.AdTexts(ctx, resp.BundleVersion, ids)
+	if err != nil {
+		resp.TextError = err.Error()
+		return
+	}
+	for i := range resp.Ads {
+		resp.Ads[i].Headline = texts[i].Headline
+		resp.Ads[i].Description = texts[i].Description
+	}
 }
 
 // top filters, scores and orders candidates. It builds a new slice, so the

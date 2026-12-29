@@ -24,7 +24,7 @@ from ingestion.publish import (
     PublishError,
     verify_vectors,
 )
-from retrieval.ads import AdDetailsError, BundleAdStore, parse_details
+from retrieval.ads import AdDetailsError, AdText, BundleAdStore, parse_details, parse_text
 
 MANIFEST_FILE = "manifest.json"
 
@@ -56,7 +56,11 @@ class Bundle:
     manifest: dict
     vectors: np.ndarray  # (count, dim) float32, read-only
     ad_ids: tuple[str, ...]  # ad_ids[row]
-    ads: BundleAdStore  # what ranking needs about each ad, by row; text is not kept
+    ads: BundleAdStore  # what ranking needs about each ad, by row
+    # What a person reads, by row: only for GetAds, never for ranking. Kept
+    # in memory (~35 MB for 63k ads) rather than re-read from ads.jsonl, so
+    # it's always the text that was checksummed at load.
+    texts: tuple[AdText, ...]
 
     @property
     def dim(self) -> int:
@@ -95,9 +99,10 @@ def load_dir(path: Path | str) -> Bundle:
     path = Path(path)
     manifest = read_manifest(path / MANIFEST_FILE)
     vectors = read_vectors(path / manifest["vectors"]["file"], manifest["vectors"])
-    ad_ids, ads = read_ads(path / manifest["ads"]["file"], manifest["ads"])
+    ad_ids, ads, texts = read_ads(path / manifest["ads"]["file"], manifest["ads"])
     return Bundle(
-        version=path.name, path=path, manifest=manifest, vectors=vectors, ad_ids=ad_ids, ads=ads
+        version=path.name, path=path, manifest=manifest, vectors=vectors, ad_ids=ad_ids, ads=ads,
+        texts=texts,
     )
 
 
@@ -185,11 +190,14 @@ def read_vectors(path: Path, spec: dict) -> np.ndarray:
     return vectors
 
 
-def read_ads(path: Path, spec: dict) -> tuple[tuple[str, ...], BundleAdStore]:
-    """The ad id and ranking details of every row."""
+def read_ads(
+    path: Path, spec: dict
+) -> tuple[tuple[str, ...], BundleAdStore, tuple[AdText, ...]]:
+    """The ad id, ranking details and text of every row."""
     digest = hashlib.sha256()
     ad_ids: list[str] = []
     details = []
+    texts = []
     seen: set[str] = set()
     try:
         handle = path.open("rb")
@@ -212,6 +220,7 @@ def read_ads(path: Path, spec: dict) -> tuple[tuple[str, ...], BundleAdStore]:
             ad_ids.append(ad_id)
             try:
                 details.append(parse_details(record, index))
+                texts.append(parse_text(record, index))
             except AdDetailsError as err:
                 raise AdsError(f"{path}: {err}") from err
 
@@ -220,4 +229,4 @@ def read_ads(path: Path, spec: dict) -> tuple[tuple[str, ...], BundleAdStore]:
         raise ChecksumError(f"{path} sha256 is {actual[:12]}, manifest says {spec['sha256'][:12]}")
     if len(ad_ids) != spec["count"]:
         raise AdsError(f"{path} has {len(ad_ids)} ads, manifest says {spec['count']}")
-    return tuple(ad_ids), BundleAdStore(details)
+    return tuple(ad_ids), BundleAdStore(details), tuple(texts)

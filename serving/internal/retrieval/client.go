@@ -222,6 +222,31 @@ func (c *Client) RetrieveBatch(ctx context.Context, queries []Query, exact bool)
 	return out, stats, nil
 }
 
+// GetAds returns the text of each ad, in the order of ids. bundle is the
+// bundle the ids came from; it must be the one this replica serves.
+func (c *Client) GetAds(ctx context.Context, bundle string, ids []string) ([]rank.AdText, error) {
+	if bundle != c.info.BundleVersion {
+		return nil, fmt.Errorf("replica %s: %w: ids are from %s, replica serves %s",
+			c.name, ErrBundleChanged, bundle, c.info.BundleVersion)
+	}
+	resp, err := c.stub.GetAds(ctx, &retrievalv1.GetAdsRequest{AdIds: ids, BundleVersion: bundle})
+	if err != nil {
+		return nil, c.translate(ctx, err)
+	}
+	ads := resp.GetAds()
+	if len(ads) != len(ids) {
+		return nil, fmt.Errorf("replica %s: %w: asked for %d ads, got %d", c.name, ErrMisaligned, len(ids), len(ads))
+	}
+	out := make([]rank.AdText, len(ads))
+	for i, a := range ads {
+		if a.GetAdId() != ids[i] {
+			return nil, fmt.Errorf("replica %s: %w: ad %d is %q, asked for %q", c.name, ErrMisaligned, i, a.GetAdId(), ids[i])
+		}
+		out[i] = rank.AdText{Headline: a.GetHeadline(), Description: a.GetDescription()}
+	}
+	return out, nil
+}
+
 // translate turns a gRPC error into one the rest of the server understands:
 // the context's own error for deadlines and cancellation (so the API answers
 // 504 or 499), rank.ErrUnavailable when the replica couldn't be reached
