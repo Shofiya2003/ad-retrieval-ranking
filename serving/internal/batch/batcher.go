@@ -522,12 +522,12 @@ func (b *Batcher) Close() {
 
 // Stats is a snapshot of what the batcher has done since it started.
 type Stats struct {
-	Batches     int64 // RPCs sent
-	Queries     int64 // queries in those RPCs; Queries/Batches is the mean batch size
-	Retried     int64 // requests queued again after their replica failed
-	Expired     int64 // requests dropped before sending because their deadline had passed
-	Rejected    int64 // requests turned away because the queue was full
-	Unavailable int64 // requests turned away because no replica was in rotation
+	Batches     int64 `json:"batches"`     // RPCs sent
+	Queries     int64 `json:"queries"`     // queries in those RPCs; Queries/Batches is the mean batch size
+	Retried     int64 `json:"retried"`     // requests queued again after their replica failed
+	Expired     int64 `json:"expired"`     // requests dropped before sending because their deadline had passed
+	Rejected    int64 `json:"rejected"`    // requests turned away because the queue was full
+	Unavailable int64 `json:"unavailable"` // requests turned away because no replica was in rotation
 }
 
 type counters struct {
@@ -544,6 +544,35 @@ func (b *Batcher) ResetTimings() { b.timings.reset() }
 // Samples returns every request the timing report is built from, one record
 // each, for comparing late requests with on-time ones.
 func (b *Batcher) Samples() []SampleRecord { return b.timings.records() }
+
+// ReplicaStatus is one replica's state right now, for the status page.
+type ReplicaStatus struct {
+	Name          string `json:"name"`
+	BundleVersion string `json:"bundle_version"`
+	InRotation    bool   `json:"in_rotation"`
+	Inflight      int64  `json:"inflight"` // batches being processed now
+	MaxInflight   int    `json:"max_inflight"`
+	MaxBatch      int    `json:"max_batch"`
+}
+
+// Replicas reports every replica's state, in config order.
+func (b *Batcher) Replicas() []ReplicaStatus {
+	out := make([]ReplicaStatus, len(b.replicas))
+	for i, r := range b.replicas {
+		out[i] = ReplicaStatus{
+			Name:          r.Replica.Name(),
+			BundleVersion: r.bundle,
+			InRotation:    !r.outOfRotation(),
+			Inflight:      r.inflight.Load(),
+			MaxInflight:   r.MaxInflight,
+			MaxBatch:      r.MaxBatch,
+		}
+	}
+	return out
+}
+
+// Queued is how many requests are waiting for a slot right now.
+func (b *Batcher) Queued() int { return b.queue.len() }
 
 func (b *Batcher) Stats() Stats {
 	return Stats{

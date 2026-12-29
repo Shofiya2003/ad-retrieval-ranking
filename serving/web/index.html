@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ad serving status</title>
+<link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap top-row">
+    <div>
+      <h1>Ad retrieval &amp; ranking</h1>
+      <p class="sub">Go serving layer → batched gRPC → Python replicas (MiniLM embeddings + HNSW search)</p>
+    </div>
+    <div class="chips" id="chips"><span class="chip muted">connecting…</span></div>
+  </div>
+  <nav class="wrap tabs">
+    <a href="#query">Try a query</a>
+    <a href="#load">Load test</a>
+    <a href="#system">Live system</a>
+    <a href="#offline">Quality &amp; speed</a>
+  </nav>
+</header>
+
+<main class="wrap">
+
+<section id="query" class="card">
+  <div class="card-head">
+    <h2>Try a query</h2>
+    <p class="note">See which ads come back and judge for yourself whether they fit. Ads are ranked by how relevant they are × what the advertiser bids.</p>
+  </div>
+  <form id="query-form" class="row">
+    <input id="q" type="text" value="waterproof hiking boots" aria-label="query" autocomplete="off" required>
+    <label class="inline">ads <input id="k" type="number" min="1" max="20" value="5"></label>
+    <button type="submit">Search</button>
+  </form>
+  <div class="examples" id="examples"></div>
+  <div id="query-out"></div>
+</section>
+
+<section id="load" class="card">
+  <div class="card-head">
+    <h2>Load test</h2>
+    <p class="note">How many requests can the server answer per second while still being fast enough?</p>
+  </div>
+  <dl class="explain">
+    <div><dt>Clients</dt><dd>Simulated users sending requests at the same time. Each one waits for its answer, then sends the next straight away, so <b>clients = requests in flight</b>. More clients means more load.</dd></div>
+    <div><dt>Seconds</dt><dd>How long the test runs. Every query is different, so no cache can help.</dd></div>
+    <div><dt>SLO</dt><dd><b id="slo-text">99% of requests answered within 100 ms.</b> Slower requests are cut off at the deadline and count as misses.</dd></div>
+  </dl>
+  <div class="row controls">
+    <label>Clients <input id="clients" type="number" min="1" max="1024" value="64"></label>
+    <label>Seconds <input id="seconds" type="number" min="1" max="60" value="10"></label>
+    <button id="run">Run</button>
+    <button id="sweep" class="secondary" title="Runs 1, 8, 32, 64, 128 and 256 clients for 5 s each">Find capacity</button>
+    <button id="stop" class="ghost" disabled>Stop</button>
+    <span id="load-status" class="note"></span>
+  </div>
+  <div class="kpis three" id="load-kpis"></div>
+  <div class="grid2">
+    <figure><figcaption>Requests answered per second</figcaption><div id="chart-tput" class="chart"></div></figure>
+    <figure><figcaption>Slowest 1% of requests (p99, ms)</figcaption><div id="chart-lat" class="chart"></div></figure>
+  </div>
+  <div id="verdict"></div>
+  <div id="runs"></div>
+  <p class="note small">The load is generated inside this server process and shares its CPU, so <code>cmd/loadgen</code> run separately measures about 15% higher.</p>
+</section>
+
+<section id="system" class="card">
+  <div class="card-head">
+    <h2>Live system</h2>
+    <p class="note">Updated every second. Run a load test to watch it work.</p>
+  </div>
+  <div id="system-out"><p class="note">Loading…</p></div>
+</section>
+
+<section id="offline" class="card">
+  <div class="card-head">
+    <h2>Quality &amp; speed</h2>
+    <p class="note">Measured offline with <code>make eval</code> and <code>make bench</code>, without the serving layer.</p>
+  </div>
+  <div id="offline-out"><p class="note">Loading…</p></div>
+</section>
+
+</main>
+<footer class="wrap note">API: <code>POST /v1/rank</code> · status: <code>/debug/system</code> · <code>/debug/load</code> · <code>/debug/eval</code></footer>
+<script src="/web/app.js"></script>
+</body>
+</html>

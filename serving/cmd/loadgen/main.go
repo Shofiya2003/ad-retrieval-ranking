@@ -12,18 +12,17 @@
 package main
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/Shofiya2003/ad-retrieval-ranking/serving/internal/loadtest"
 )
 
 func main() {
@@ -42,49 +41,16 @@ func main() {
 		u.Path = "/debug/timings"
 		*timingsURL = u.String()
 	}
-	client := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: *c}, Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: 5 * time.Second}
 	withTimings := *timingsURL != "off" && resetTimings(client, *timingsURL)
 
-	words := []string{"tax", "jacket", "flights", "dog food", "headphones", "python course", "running shoes", "meal kit", "laptop", "yoga mat"}
-	var mu sync.Mutex
-	var lat []time.Duration
-	codes := map[int]int{}
-	stop := time.Now().Add(*d)
-	var wg sync.WaitGroup
-	for w := 0; w < *c; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := 0; time.Now().Before(stop); i++ {
-				body := fmt.Sprintf(`{"query":"cheap %s deal %d-%d","k":10}`, words[(w+i)%len(words)], w, i)
-				t := time.Now()
-				resp, err := client.Post(*target, "application/json", bytes.NewBufferString(body))
-				el := time.Since(t)
-				code := -1
-				if err == nil {
-					io.Copy(io.Discard, resp.Body)
-					resp.Body.Close()
-					code = resp.StatusCode
-				}
-				mu.Lock()
-				codes[code]++
-				if code == 200 {
-					lat = append(lat, el)
-				}
-				mu.Unlock()
-			}
-		}()
+	s, err := loadtest.Run(context.Background(), loadtest.Options{URL: *target, Clients: *c, Duration: *d})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "loadgen:", err)
+		os.Exit(2)
 	}
-	wg.Wait()
-	slices.Sort(lat)
-	p := func(q float64) time.Duration {
-		if len(lat) == 0 {
-			return 0
-		}
-		return lat[int(q*float64(len(lat)-1))].Round(100 * time.Microsecond)
-	}
-	fmt.Printf("workers=%d  ok/s=%.0f  p50=%v p95=%v p99=%v  statuses=%v\n",
-		*c, float64(len(lat))/d.Seconds(), p(0.50), p(0.95), p(0.99), codes)
+	fmt.Printf("workers=%d  ok/s=%.0f  p50=%.1fms p95=%.1fms p99=%.1fms  statuses=%v\n",
+		s.Clients, s.OKPerSec, s.P50MS, s.P95MS, s.P99MS, s.Statuses)
 
 	if withTimings {
 		printTimings(client, *timingsURL)
